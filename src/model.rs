@@ -153,6 +153,7 @@ fn prepare(
         id(v)
     );
     let t = ty(v).to_owned();
+    crate::animation::validate(v)?;
     ensure!(
         match depth {
             0 => t == "document",

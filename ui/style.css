@@ -1128,3 +1128,15 @@ body.noleft #left {
     height: 28px;
   }
 }
+
+.mcp-setup p,
+.mcp-setup pre {
+  margin: 0;
+}
+.mcp-setup select {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--soft);
+}

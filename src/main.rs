@@ -2,6 +2,7 @@
     all(target_os = "windows", feature = "desktop", not(debug_assertions)),
     windows_subsystem = "windows"
 )]
+mod animation;
 mod backup;
 mod components;
 #[cfg(feature = "desktop")]
@@ -24,11 +25,85 @@ fn request(db: &mut Store, q: &V) -> Result<V> {
     let mut key = db.key(q)?;
     match s(q, "action") {
         "config" => {
-            return Ok(
-                json!({"path":std::env::current_exe()?,"db":db.0.path(),"platform":std::env::consts::OS}),
-            );
+            let mut path = std::env::current_exe()?;
+            if cfg!(target_os = "linux")
+                && let Some(appimage) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from)
+                && appimage.is_absolute()
+                && appimage.is_file()
+            {
+                path = appimage;
+            }
+            return Ok(json!({
+                "path":path, "db":db.0.path(), "platform":std::env::consts::OS,
+                "mp4":animation::ffmpeg().is_some()
+            }));
         }
         "files" => return db.files(),
+        "sample" => {
+            let st = db.state(&key)?;
+            let d = &st["doc"];
+            let node = named(d, s(q, "id")).unwrap_or_else(|| selected(d, s(&st, "page")));
+            let sampled =
+                if let Some(source) = named(d, s(q, "from")).filter(|_| !s(q, "from").is_empty()) {
+                    animation::tween(
+                        d,
+                        source,
+                        node,
+                        animation::ease(f(q, "progress", 1.), s(q, "easing")),
+                    )
+                } else {
+                    animation::sample(d, node, num(q, "time"))
+                };
+            let mut poses = serde_json::Map::new();
+            fn pose(n: &V, out: &mut serde_json::Map<String, V>) {
+                out.insert(
+                    id(n).into(),
+                    V::Object(
+                        animation::PROPERTIES
+                            .iter()
+                            .filter_map(|k| n.get(*k).map(|v| ((*k).into(), v.clone())))
+                            .collect(),
+                    ),
+                );
+                for c in kids(n) {
+                    pose(c, out)
+                }
+            }
+            pose(&sampled, &mut poses);
+            return Ok(
+                json!({"scene":render::scene(d,&sampled,true)?,"poses":poses,"w":sampled["w"],"h":sampled["h"]}),
+            );
+        }
+        #[cfg(feature = "desktop")]
+        "save_animation" => {
+            let st = db.state(&key)?;
+            let d = &st["doc"];
+            let node = named(d, s(q, "id")).context("Выберите фрейм")?;
+            ensure!(
+                ty(node) == "frame" || ty(node) == "component",
+                "Для экспорта выберите фрейм"
+            );
+            let format = s(q, "format");
+            ensure!(["gif", "mp4"].contains(&format), "Выберите GIF или MP4");
+            let path = rfd::FileDialog::new()
+                .set_title("Экспорт анимации")
+                .set_file_name(format!("animation.{format}"))
+                .add_filter(format, &[format])
+                .save_file();
+            if let Some(path) = path {
+                animation::export(
+                    d,
+                    node,
+                    &path,
+                    format,
+                    f(q, "duration", animation::duration(node)),
+                    q["fps"].as_u64().unwrap_or(30) as u32,
+                    f(q, "scale", 1.),
+                )?;
+                return Ok(json!(path));
+            }
+            return Ok(V::Null);
+        }
         "appearance" => return Ok(V::Null),
         "backups" => return backup::list(&db.0),
         "backup" => return backup::create(&db.0, false),
@@ -167,7 +242,7 @@ fn run() -> Result<()> {
             for line in std::io::stdin().lock().lines() {
                 let req: V = serde_json::from_str(&line?)?;
                 ensure!(
-                    req["action"] != "export",
+                    req["action"] != "export" && req["action"] != "save_animation",
                     "Native file dialog disabled in bridge mode"
                 );
                 let r = request(&mut db, &req)

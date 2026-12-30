@@ -184,6 +184,7 @@ async function readSpace() {
 function exitHome() {
   if (homeActive && !choosing) rememberLibrary()
   homeActive = false
+  if (animationOpen) animationPanel()
   choosing = false
   document.body.classList.remove('show-library', 'minimal')
   $('#library').innerHTML = ''
@@ -300,6 +301,7 @@ async function home(picker = false, reset = false) {
   document.body.classList.remove('minimal')
   lib = await rpc('library')
   homeActive = true
+  resetAnimation()
   choosing = picker
   const view =
     picker || reset ? { category: 'all', folderName: '', filterText: '', scroll: 0, side: 0 } : libraryView

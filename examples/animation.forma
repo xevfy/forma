@@ -1,0 +1,208 @@
+{
+  "id": "demo",
+  "type": "document",
+  "name": "Демонстрация анимаций",
+  "colors": {},
+  "children": [
+    {
+      "id": "animation-page",
+      "name": "Анимации",
+      "type": "page",
+      "animationDuration": 1600,
+      "children": [
+        {
+          "id": "motion",
+          "type": "frame",
+          "name": "Движение",
+          "x": 0,
+          "y": 0,
+          "w": 640,
+          "h": 360,
+          "fill": "#14171E",
+          "radius": 20,
+          "clip": true,
+          "animationDuration": 1600,
+          "animationLoop": true,
+          "to": "expanded",
+          "transition": "smart",
+          "transitionDuration": 650,
+          "transitionEasing": "ease-in-out",
+          "children": [
+            {
+              "id": "title",
+              "name": "Заголовок",
+              "type": "text",
+              "text": "Анимации в Forma",
+              "x": 36,
+              "y": 30,
+              "w": 550,
+              "h": 43.2,
+              "font": "Arial",
+              "fontSize": 32,
+              "weight": 600,
+              "fill": "#E9ECF5"
+            },
+            {
+              "id": "hint",
+              "name": "Подсказка",
+              "type": "text",
+              "text": "Позиция · размер · цвет · прозрачность",
+              "x": 38,
+              "y": 82,
+              "w": 560,
+              "h": 21.6,
+              "font": "Arial",
+              "fontSize": 16,
+              "weight": 600,
+              "fill": "#A7AFC3"
+            },
+            {
+              "id": "track",
+              "name": "Направляющая",
+              "type": "rect",
+              "x": 48,
+              "y": 178,
+              "w": 544,
+              "h": 4,
+              "fill": "#323A4D",
+              "radius": 2
+            },
+            {
+              "id": "dot",
+              "name": "Круг",
+              "type": "ellipse",
+              "x": 48,
+              "y": 150,
+              "w": 60,
+              "h": 60,
+              "fill": "#4163F5",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "values": {
+                    "x": 48,
+                    "fill": "#4163F5"
+                  },
+                  "easing": "ease-in-out"
+                },
+                {
+                  "time": 800,
+                  "values": {
+                    "x": 530,
+                    "fill": "#4DDFBA"
+                  },
+                  "easing": "ease-in-out"
+                },
+                {
+                  "time": 1600,
+                  "values": {
+                    "x": 48,
+                    "fill": "#4163F5"
+                  },
+                  "easing": "ease-in-out"
+                }
+              ]
+            },
+            {
+              "id": "click",
+              "name": "Подпись",
+              "type": "text",
+              "text": "Нажми на фрейм → Smart Animate",
+              "x": 38,
+              "y": 292,
+              "w": 560,
+              "h": 24.3,
+              "font": "Arial",
+              "fontSize": 18,
+              "weight": 600,
+              "fill": "#A7AFC3"
+            }
+          ]
+        },
+        {
+          "id": "expanded",
+          "type": "frame",
+          "name": "Масштаб",
+          "x": 700,
+          "y": 0,
+          "w": 640,
+          "h": 360,
+          "fill": "#14171E",
+          "radius": 20,
+          "clip": true,
+          "animationDuration": 1600,
+          "animationLoop": false,
+          "to": "motion",
+          "transition": "smart",
+          "transitionDuration": 650,
+          "transitionEasing": "ease-in-out",
+          "children": [
+            {
+              "id": "expanded-title",
+              "name": "Заголовок",
+              "type": "text",
+              "text": "Smart Animate",
+              "x": 176,
+              "y": 30,
+              "w": 550,
+              "h": 43.2,
+              "font": "Arial",
+              "fontSize": 32,
+              "weight": 600,
+              "fill": "#E9ECF5"
+            },
+            {
+              "id": "expanded-hint",
+              "name": "Подсказка",
+              "type": "text",
+              "text": "Позиция · размер · цвет · прозрачность",
+              "x": 38,
+              "y": 82,
+              "w": 560,
+              "h": 21.6,
+              "font": "Arial",
+              "fontSize": 16,
+              "weight": 600,
+              "fill": "#A7AFC3"
+            },
+            {
+              "id": "expanded-track",
+              "name": "Направляющая",
+              "type": "rect",
+              "x": 48,
+              "y": 178,
+              "w": 544,
+              "h": 4,
+              "fill": "#323A4D",
+              "radius": 2
+            },
+            {
+              "id": "expanded-dot",
+              "name": "Круг",
+              "type": "ellipse",
+              "x": 255,
+              "y": 122,
+              "w": 130,
+              "h": 130,
+              "fill": "#4DDFBA"
+            },
+            {
+              "id": "expanded-click",
+              "name": "Подпись",
+              "type": "text",
+              "text": "Ещё один клик — обратно",
+              "x": 38,
+              "y": 292,
+              "w": 560,
+              "h": 24.3,
+              "font": "Arial",
+              "fontSize": 18,
+              "weight": 600,
+              "fill": "#A7AFC3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

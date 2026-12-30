@@ -160,7 +160,7 @@ let z = 1,
 const obj = (id) => index.get(id)?.n,
   parent = (id) => index.get(id)?.p,
   chosen = () => sel.map(obj).filter(Boolean),
-  one = () => obj(sel[0]),
+  one = () => animatedSelection(),
   box = (id) => {
     let it = index.get(id)
     return it && { x: it.x, y: it.y, w: it.n.w, h: it.n.h }
@@ -228,6 +228,7 @@ function select(ids, save = true) {
   properties()
   overlay()
   labels()
+  if (animationOpen) animationPanel()
 }
 function usedImages(nodes, images) {
   const values = Object.create(null)
@@ -313,6 +314,11 @@ function ingest(st, selection, fitView = false) {
   else transform()
   select(selection === 'created' ? st.created : (selection ?? (change ? st.selection : sel)), false)
   if (selection != null || change) remember()
+  if (change) resetAnimation()
+  if (animationOpen) {
+    animationPanel()
+    sampleCanvas()
+  }
   persistSpace()
 }
 function mutate(action, args, selection, fitView = false) {
@@ -345,6 +351,8 @@ function edit(ops, label = 'Изменение', selection) {
   return mutate('edit', { ops, label }, selection)
 }
 function patch(props, label = 'Свойства') {
+  const keyed = keyframePatch(props)
+  if (keyed) return keyed
   return edit(
     chosen()
       .filter((n) => !index.get(n.id).locked || 'locked' in props || 'hidden' in props)
@@ -407,7 +415,8 @@ function header() {
       btn('redo', 'redo-2', 'Повторить  ' + shortcut('⇧⌘Z'), '', '', 16, !state.redo)
   const actions = homeActive
     ? ''
-    : btn('preview', 'play', 'Показать прототип  ' + shortcut('⌥⌘P'), '', '', 16) +
+    : btn('anim:toggle', 'clock', 'Таймлайн анимации', '', '', 16) +
+      btn('preview', 'play', 'Показать прототип  ' + shortcut('⌥⌘P'), '', '', 16) +
       btn('export', 'arrow-up-from-line', 'Экспорт', 'primary', 'Экспорт', 15)
   $('#head').innerHTML =
     `<div class="head-start">${brand}${controls}</div>${tabStrip()}<div class="head-end"><button id="mcp" data-c="mcp" title="Подключение MCP">${ico('plug', 15)}MCP</button>${actions}</div>`
@@ -691,7 +700,18 @@ function properties() {
                 ['instant', 'Мгновенно'],
                 ['fade', 'Растворение'],
                 ['slide', 'Сдвиг'],
+                ['smart', 'Smart Animate'],
               ]),
+              control('transitionDuration', 'Время', n.transitionDuration ?? 300, 'Длительность, мс'),
+              selectbox('transitionEasing', n.transitionEasing || 'ease-out', easingChoices),
+              n.transition === 'slide'
+                ? selectbox('transitionDirection', n.transitionDirection || 'right', [
+                    ['right', 'Справа'],
+                    ['left', 'Слева'],
+                    ['up', 'Сверху'],
+                    ['down', 'Снизу'],
+                  ])
+                : '',
             )
           : '<p class="desc">Выберите слой, чтобы связать его с другим фреймом.</p>',
       ) +
@@ -699,6 +719,8 @@ function properties() {
         'Просмотр',
         stack(
           btn('preview', 'play', 'Запустить', 'primary', 'Запустить'),
+          btn('anim:toggle', 'clock', 'Таймлайн анимации', 'soft', 'Таймлайн'),
+          n?.type === 'frame' ? check('animationLoop', 'Повторять анимацию фрейма', n.animationLoop) : '',
           ...items
             .filter((i) => i.n.to && obj(i.n.to))
             .map(({ n }) =>
@@ -1421,6 +1443,11 @@ stage.addEventListener('pointerdown', (e) => {
     stage.style.cursor = 'grabbing'
     return
   }
+  if (animationOpen && (animationTime > 0 || animationPlaying)) {
+    const target = hit(e.target, cmdKey(e))
+    if (target) select([target])
+    return
+  }
   if (e.target.dataset.point) {
     drag = { ...d, mode: 'point', point: e.target.dataset.point.split(',').map(Number) }
     return
@@ -1845,6 +1872,7 @@ document.addEventListener(
   true,
 )
 function closeModal() {
+  prototypeGeneration++
   staged = null
   modal.className = ''
   modal.innerHTML = ''
@@ -1910,6 +1938,8 @@ function runCommand(raw, el) {
     k = rest.join(':'),
     n = one()
   switch (a) {
+    case 'anim':
+      return animationCommand(k)
     case 'chooseTab':
       if (homeActive && choosing) return $('#projectSearch').focus()
       return home(true)
@@ -2032,6 +2062,8 @@ function runCommand(raw, el) {
         closedTabs.length && ['reopenTab', 'undo-2', 'Вернуть закрытую вкладку', shortcut('⇧⌘T')],
         ['new', 'file-plus', 'Новый проект', shortcut('⌘N')],
         ['open', 'folder-open', 'Импорт файла', shortcut('⌘O')],
+        !homeActive && ['anim:toggle', 'clock', 'Таймлайн анимации'],
+        !homeActive && ['anim:export', 'download', 'Экспорт GIF / MP4'],
         ...(!homeActive ? ['-', ...documentCommands()] : []),
         '-',
         ['demo', 'mountain', 'Открыть пример Alto'],
@@ -2395,6 +2427,77 @@ function pasteNodes(input = buffer) {
     'created',
   )
 }
+const mcpClients = {
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  opencode1: 'OpenCode 1',
+  claude: 'Claude Code',
+  cursor: 'Cursor',
+  vscode: 'VS Code',
+  stdio: 'Другой клиент',
+}
+let mcpClient = 'codex'
+function mcpDialog() {
+  dialog(
+    'Подключение MCP',
+    `<p>Клиент сможет читать и изменять проекты в локальной базе Forma.</p>
+    <div class="stack mcp-setup">
+      <label>Клиент <select id="mcpClient">${Object.entries(mcpClients)
+        .map(([id, name]) => `<option value="${id}">${name}</option>`)
+        .join('')}</select></label>
+      <p id="mcpInstruction"></p>
+      <pre id="mcpConfig" tabindex="0"></pre>
+    </div>
+    <div class="actions">${btn('copyconfig:mcpConfig', 'copy', 'Скопировать', 'primary', 'Скопировать')}</div>`,
+    true,
+  )
+  const client = $('#mcpClient')
+  client.value = mcpClient
+  const showSetup = () => {
+    mcpClient = client.value
+    const command = cfg.path,
+      args = ['--mcp']
+    const quoted =
+      cfg.platform === 'windows'
+        ? "'" + command.replaceAll("'", "''") + "'"
+        : "'" + command.replaceAll("'", "'\\''") + "'"
+    const settings = { mcpServers: { forma: { command, args } } }
+    let instruction, config
+    switch (mcpClient) {
+      case 'codex':
+        instruction = 'Выполните команду в терминале и откройте новую сессию Codex.'
+        config = `codex mcp add forma -- ${quoted} --mcp`
+        break
+      case 'opencode':
+        instruction = 'Добавьте команду через OpenCode 2 или выберите «OpenCode 1» для JSON старого формата.'
+        config = `opencode mcp add forma --global -- ${quoted} --mcp`
+        break
+      case 'opencode1':
+        instruction = 'Добавьте запись в mcp в настройках OpenCode (opencode.json или opencode.jsonc).'
+        config = { mcp: { forma: { type: 'local', command: [command, ...args], enabled: true } } }
+        break
+      case 'claude':
+        instruction = 'Выполните команду в терминале. Forma появится в /mcp в новой сессии Claude Code.'
+        config = `claude mcp add --transport stdio --scope user forma -- ${quoted} --mcp`
+        break
+      case 'cursor':
+        instruction = 'Добавьте запись в mcpServers в настройках Cursor (mcp.json).'
+        config = settings
+        break
+      case 'vscode':
+        instruction = 'Откройте настройки MCP в VS Code и добавьте запись в servers в файле mcp.json.'
+        config = { servers: { forma: { type: 'stdio', command, args } } }
+        break
+      default:
+        instruction = 'Добавьте локальный сервер stdio. Используйте command и args из примера.'
+        config = settings
+    }
+    $('#mcpInstruction').textContent = instruction
+    $('#mcpConfig').textContent = typeof config === 'string' ? config : JSON.stringify(config, null, 2)
+  }
+  client.addEventListener('change', showSetup)
+  showSetup()
+}
 async function clipboard(str) {
   try {
     await navigator.clipboard.writeText(str)
@@ -2443,37 +2546,26 @@ function note(i, pt) {
     save()
   }
 }
-async function present(id, transition) {
+async function present(id, options) {
+  const source = obj(preview),
+    generation = ++prototypeGeneration
   let n = obj(id) || one()
   while (n && parent(n.id) !== page) n = parent(n.id)
   if (!n || n.type !== 'frame') n = page.children.find((n) => n.type === 'frame') || page.children[0]
   if (!n) return toast('Сначала создайте фрейм')
   preview = n.id
-  const svg = (await rpc('preview', { file: doc.id, id: n.id }))
-    .replaceAll('id="', 'id="preview-')
-    .replaceAll('url(#', 'url(#preview-')
-    .replaceAll('xlink:href="#', 'xlink:href="#preview-')
-  if (preview !== n.id) return
+  const svg = await rpc('preview', { file: doc.id, id: n.id })
+  if (preview !== n.id || generation !== prototypeGeneration) return
   modal.className = 'preview'
   modal.innerHTML = `<div class="viewer">${btn('close', 'x', 'Закрыть')}${esc(doc.name)}${sp}${btn('step:-1', 'chevron-left', 'Назад')} ${esc(n.name)} ${btn('step:1', 'chevron-right', 'Вперёд')}${sp}${btn('restart', 'rotate-ccw', 'В начало')}</div>
- <svg id="preview" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n.w} ${n.h}" width="${n.w}" height="${n.h}">${svg}</svg>`
+  <svg id="preview" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${n.w} ${n.h}" width="${n.w}" height="${n.h}"></svg>`
   const view = $('#preview')
-  loadImages(view)
-  for (const g of view.querySelectorAll('[data-node]')) if (obj(g.dataset.node)?.to) g.dataset.link = 'true'
+  paintPrototype(view, svg)
   view.onclick = (e) => {
-    const target = e.target.closest('[data-link]')
-    if (!target) return
-    const layer = obj(target.dataset.node)
-    if (obj(layer.to)) present(layer.to, layer.transition)
+    const layer = obj(e.target.closest('[data-link]')?.dataset.node)
+    if (layer && obj(layer.to)) present(layer.to, layer)
   }
-  if (transition === 'fade' || transition === 'slide')
-    view.animate(
-      [
-        { opacity: 0, transform: transition === 'slide' ? 'translateX(60px)' : 'none' },
-        { opacity: 1, transform: 'none' },
-      ],
-      { duration: 260, easing: 'ease-out' },
-    )
+  runPrototypeMotion(view, n, source, options, generation).catch((e) => toast(e.message, 4000))
 }
 function exportDialog() {
   const n = one() || page
@@ -2549,19 +2641,8 @@ async function commands(a, k, el) {
     case 'restore':
       closeModal()
       return mutate('restore', { pos: +k }, [], true)
-    case 'mcp': {
-      const settings = JSON.stringify(
-        { mcpServers: { forma: { command: cfg.path, args: ['--mcp'] } } },
-        null,
-        2,
-      )
-      dialog(
-        'Подключение MCP',
-        `<p>Запустите локальный сервер через ваш ИИ-клиент. Он получит доступ к чтению и изменению всех файлов Forma на этом компьютере.</p><h3>Codex</h3><pre id="cli">codex mcp add forma -- "${esc(cfg.path)}" --mcp</pre><h3>Конфигурация JSON</h3><pre id="settings">${esc(settings)}</pre><p>Для начала попросите агента вызвать design_guide и read_design. Изменения появятся на холсте автоматически.</p><div class="actions">${btn('copyconfig:cli', 'terminal', 'Скопировать команду', 'soft', 'Команда Codex')}${btn('copyconfig:settings', 'copy', 'Скопировать JSON', 'primary', 'Скопировать JSON')}</div>`,
-        true,
-      )
-      return
-    }
+    case 'mcp':
+      return mcpDialog()
     case 'reload':
       return location.reload()
     case 'appearanceDialog':

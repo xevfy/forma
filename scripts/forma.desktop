@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Forma
+Comment=Vector design editor with MCP
+Exec=forma %F
+Icon=forma
+Terminal=false
+Type=Application
+Categories=Graphics;VectorGraphics;
+StartupWMClass=forma

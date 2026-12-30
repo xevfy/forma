@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- Windows per-user .exe installer and Linux AppImage packaging.
+- Configurable prototype transitions, including Smart Animate for matching layer names.
+- Resizable timeline with time zoom, draggable keyframes, easing, copy and paste, and loop playback.
+- Native tray menu for the editor, projects and MCP setup.
+- MCP client setup for Codex, OpenCode, Claude Code, Cursor and VS Code.
+- GIF export and MP4 export through an installed FFmpeg executable.
+- Shared keyframe evaluation for editor previews, prototype playback and export.
+
 ## 0.1.0-alpha.1
 
 - Local projects, project tabs, folder navigation, SVG and image import.

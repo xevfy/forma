@@ -1,0 +1,388 @@
+.timeline-open main {
+  display: grid;
+  --timeline-min: min(174px, 42%);
+  --timeline-max: max(var(--timeline-min), min(72%, calc(100% - 130px)));
+  grid-template:
+    minmax(0, 1fr) clamp(var(--timeline-min), var(--timeline-height, min(30vh, 286px)), var(--timeline-max))
+    / auto minmax(0, 1fr) auto;
+}
+.timeline-open #left {
+  grid-area: 1 / 1;
+}
+.timeline-open #stage {
+  grid-area: 1 / 2;
+}
+.timeline-open #right {
+  grid-area: 1 / 3;
+}
+.timeline-open #dock {
+  bottom: 12px;
+}
+#head [data-c='anim:toggle'][aria-pressed='true'] {
+  background: var(--select);
+  color: var(--primary);
+}
+#animationTimeline {
+  --track-label: clamp(150px, 20vw, 244px);
+  --track-inset: 20px;
+  --playhead: 0%;
+  --timeline-zoom: 1;
+  --tick-step: 25%;
+  position: relative;
+  grid-column: 1 / -1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: 42px minmax(0, 1fr) 38px;
+  background: var(--surface);
+  color: var(--ink);
+  border-top: 1px solid var(--line-strong);
+  font-variant-numeric: tabular-nums;
+}
+#animationTimeline[hidden],
+.timeline-key-editor[hidden] {
+  display: none;
+}
+.timeline-toolbar,
+.timeline-footer,
+.timeline-transport,
+.timeline-duration,
+.timeline-key-editor {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.timeline-resize {
+  position: absolute;
+  z-index: 4;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 9px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.timeline-resize::after {
+  content: '';
+  display: block;
+  width: 32px;
+  height: 3px;
+  border-radius: 2px;
+  margin: 3px auto 0;
+  background: var(--line-strong);
+}
+.timeline-resize:hover::after,
+.timeline-resize:focus-visible::after,
+.timeline-resize:active::after {
+  background: var(--primary);
+}
+.timeline-toolbar,
+.timeline-footer {
+  padding: 0 12px;
+}
+.timeline-toolbar {
+  border-bottom: 1px solid var(--line);
+}
+.timeline-toolbar h2 {
+  margin: 0 5px 0 2px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.timeline-toolbar button,
+.timeline-footer button {
+  height: 28px;
+}
+.timeline-transport {
+  gap: 3px;
+}
+.timeline-toolbar .timeline-play {
+  background: var(--accent-solid);
+  color: #fff;
+  margin-right: 5px;
+}
+.timeline-play:hover {
+  background: var(--primary-hover);
+}
+.timeline-toolbar [aria-pressed='true'] {
+  background: var(--select);
+  color: var(--primary);
+}
+.timeline-zoom {
+  display: flex;
+  align-items: center;
+  background: var(--soft);
+  border-radius: 6px;
+}
+.timeline-zoom button.icon {
+  width: 25px;
+}
+#animationZoom {
+  min-width: 50px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-pause {
+  width: 9px;
+  height: 12px;
+  border-inline: 3px solid currentColor;
+}
+.timeline-duration {
+  font-size: 11px;
+  color: var(--secondary);
+}
+.timeline-time {
+  height: 27px;
+  padding: 0 6px;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  background: var(--soft);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.timeline-time:focus-within {
+  border-color: var(--primary);
+}
+.timeline-time input {
+  width: 45px;
+  text-align: right;
+  color: var(--ink);
+  appearance: textfield;
+}
+.timeline-time input::-webkit-inner-spin-button,
+.timeline-time input::-webkit-outer-spin-button {
+  appearance: none;
+}
+.timeline-toolbar .timeline-export {
+  border-left: 1px solid var(--line);
+  padding-inline: 9px;
+}
+.timeline-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.timeline-content {
+  width: calc(var(--track-label) + (100% - var(--track-label)) * var(--timeline-zoom));
+}
+.timeline-grid {
+  display: grid;
+  grid-template-columns: var(--track-label) minmax(0, 1fr);
+}
+.timeline-ruler {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 30px;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--line);
+}
+.timeline-column,
+.timeline-row .timeline-layer {
+  position: sticky;
+  z-index: 3;
+  left: 0;
+}
+.timeline-column {
+  display: flex;
+  background: var(--sidebar);
+  align-items: center;
+  padding: 0 14px;
+  font-size: 11px;
+  color: var(--muted);
+  border-right: 1px solid var(--line);
+}
+.timeline-lane {
+  position: relative;
+  min-width: 0;
+  padding: 0 var(--track-inset);
+}
+.timeline-axis,
+.timeline-track {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+}
+.timeline-axis:focus-within {
+  outline: 1px solid var(--primary);
+  outline-offset: -1px;
+}
+#animationTicks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.timeline-tick {
+  position: absolute;
+  top: 4px;
+  bottom: 0;
+  width: 0;
+  white-space: nowrap;
+  color: var(--secondary);
+  font-size: 10px;
+}
+.timeline-tick > span {
+  position: absolute;
+  left: 4px;
+}
+.timeline-tick.end > span {
+  left: auto;
+  right: 4px;
+}
+.timeline-tick::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 6px;
+  border-left: 1px solid var(--line-strong);
+}
+#animationScrub {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.timeline-row {
+  --track-background: var(--surface);
+  min-height: 31px;
+  background: var(--track-background);
+  border-bottom: 1px solid var(--line);
+}
+.timeline-row:nth-child(even) {
+  --track-background: var(--sidebar);
+}
+.timeline-row:hover {
+  --track-background: color-mix(in srgb, var(--ink) 5%, var(--surface));
+}
+.timeline-row.selected {
+  --track-background: var(--selected-surface);
+}
+.timeline-row .timeline-layer {
+  background: var(--track-background);
+  display: flex;
+  width: 100%;
+  height: 30px;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 13px;
+  border-radius: 0;
+  border-right: 1px solid var(--line);
+  font-size: 12px;
+}
+.timeline-layer .i {
+  flex: none;
+  color: var(--muted);
+}
+.timeline-row.selected .timeline-layer .i {
+  color: var(--primary);
+}
+.timeline-parent {
+  font-size: 10px;
+  margin-left: auto;
+  max-width: 45%;
+}
+.timeline-track {
+  cursor: crosshair;
+  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px var(--tick-step));
+  border-right: 1px solid var(--line);
+}
+.timeline-playhead {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  left: var(--playhead);
+  border-left: 1px solid var(--primary);
+  pointer-events: none;
+}
+.timeline-axis .timeline-playhead::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: -5px;
+  width: 9px;
+  height: 7px;
+  background: var(--primary);
+  clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+}
+.timeline-track .timeline-marker {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  width: 19px;
+  height: 22px;
+  padding: 0;
+  touch-action: none;
+  cursor: grab;
+  transform: translate(-50%, -50%);
+  background: transparent;
+}
+.timeline-marker::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--primary);
+  background: var(--surface);
+  transform: rotate(45deg);
+  border-radius: 1px;
+}
+.timeline-marker.current::after,
+.timeline-marker:hover::after {
+  background: var(--primary);
+}
+.timeline-empty {
+  margin: 12px 14px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.timeline-footer {
+  border-top: 1px solid var(--line);
+  background: var(--sidebar);
+}
+.timeline-footer .timeline-add {
+  background: var(--soft);
+  padding: 0 8px;
+}
+.timeline-selection {
+  color: var(--secondary);
+  font-size: 11px;
+}
+.timeline-key-editor select {
+  background: var(--soft);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-size: 11px;
+}
+.animation-scrubbing #marks {
+  visibility: hidden;
+}
+.animation-export-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 13px;
+}
+.animation-export-grid label,
+.animation-export-grid select {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+}
+@media (max-width: 850px) {
+  #animationTimeline {
+    --track-inset: 15px;
+  }
+  .timeline-duration > span:first-child {
+    display: none;
+  }
+}

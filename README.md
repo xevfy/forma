@@ -2,7 +2,7 @@
 
 A local vector design editor with a Rust core and a built-in MCP server. Designers and AI agents work on the same editable documents.
 
-**0.1.0-alpha.1 · MIT · macOS, Windows, Linux**
+**0.1.0-alpha.2 · MIT · macOS, Windows, Linux**
 
 [Русская документация](README.ru.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md) · [Validation](docs/VALIDATION.md)
 
@@ -23,6 +23,10 @@ Forma is an early public alpha. The desktop interface currently uses Russian lab
 Projects and revision history live in a local SQLite database. The application uses the system webview. Node.js is needed only for development tests.
 
 ![Forma editor showing the included Alto sample](docs/images/editor.png)
+
+## Downloads
+
+Release assets include a per-user Windows `.exe` installer and portable ZIP, Linux AppImage and tar archives, and macOS application bundles. The Windows build uses WebView2 Runtime. AppImage packages GTK and WebKit with their helper processes. Linux compatibility still depends on the system graphics stack and glibc version.
 
 ## Build and run
 
@@ -54,6 +58,10 @@ Package a desktop executable using the platform script.
 The Linux executable uses the GTK and WebKit libraries installed on its host. The Windows executable uses WebView2.
 
 ## Connect an AI client
+
+Open **MCP** and choose Codex, OpenCode, Claude Code, Cursor, VS Code or another stdio client. Forma shows the command or JSON to copy for that client.
+
+The system tray or macOS menu bar icon opens the editor, projects and MCP setup. It also offers Hide and Quit. On Linux, the desktop panel needs StatusNotifierItem support.
 
 Forma exposes eight stdio MCP tools.
 
@@ -92,6 +100,16 @@ For other MCP clients, configure a stdio server.
 Ask the agent to call `design_guide` and `read_design` before editing. `apply_design` checks the supplied revision and commits the batch as one operation. Read the updated revision after a conflict. The editor notices external changes while idle.
 
 The client receives read and write access to the local Forma projects in its data directory. To give it a separate workspace, set `FORMA_HOME` in the MCP server environment.
+
+## Animation
+
+Open the clock button to show the timeline. Drag the top edge to adjust its height. Use **−** and **+** to zoom time, or click the percentage to fit the duration. Select a layer and use **Key** to capture its values. Set the time and adjust properties in the inspector to animate position, size, rotation, opacity, fill opacity, colour, corner radius, stroke width, font size and blur.
+
+Click a diamond to edit its easing or exact time. Drag it to retime it. Hold Shift to snap to 100 ms. Use Delete or Backspace to remove the focused key, or click the trash button. Copy and paste keys within the timeline with Ctrl+C and Ctrl+V (⌘ on Mac). The loop button repeats playback.
+
+The Prototype tab supports Instant, Fade, Slide and Smart Animate transitions, with duration and easing controls. Smart Animate matches sibling layers with the same name and type. Unmatched layers fade. Geometry morphing between different vector paths is outside this version.
+
+The timeline export button saves a selected frame as GIF or MP4. GIF encoding is built in. MP4 requires an FFmpeg executable in PATH with the libx264 encoder. Export supports 15, 30 and 60 FPS. The export and preview use the same keyframe sampler. A sample project is included in `examples/animation.forma`.
 
 ## Files and backups
 
@@ -133,7 +151,7 @@ The scene is rebuilt on each committed edit. Large SVG trees and image-heavy pro
 
 Documents support up to 50,000 nodes, 64 MB of layer JSON, and a separate embedded image resource table. Operation batches support up to 5,000 operations. PNG output supports 40 million pixels and a maximum side of 16,384 pixels.
 
-Cloud collaboration, shared libraries across files, a plugin ecosystem, complete component variants, advanced prototyping, and Smart Animate are future work. HTML and CSS exports approximate supported layout properties. The file format may evolve during the alpha.
+Cloud collaboration, shared libraries across files, a plugin ecosystem, complete component variants, advanced prototyping are future work. HTML and CSS exports approximate supported layout properties. The file format may evolve during the alpha.
 
 ## License
 

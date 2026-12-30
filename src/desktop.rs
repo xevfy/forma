@@ -3,7 +3,7 @@ use anyhow::Result;
 use serde_json::{Value as V, json};
 use tao::{
     dpi::LogicalSize,
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
@@ -41,10 +41,92 @@ fn menu() -> Result<muda::Menu> {
     menu.init_for_nsapp();
     Ok(menu)
 }
+#[derive(Clone, Copy)]
+enum TrayAction {
+    Show,
+    Projects,
+    Mcp,
+    Hide,
+    Quit,
+}
+impl TrayAction {
+    fn menu_id(self) -> &'static str {
+        match self {
+            Self::Show => "tray.show",
+            Self::Projects => "tray.projects",
+            Self::Mcp => "tray.mcp",
+            Self::Hide => "tray.hide",
+            Self::Quit => "tray.quit",
+        }
+    }
+
+    fn from_menu_id(id: &str) -> Option<Self> {
+        [
+            Self::Show,
+            Self::Projects,
+            Self::Mcp,
+            Self::Hide,
+            Self::Quit,
+        ]
+        .into_iter()
+        .find(|action| action.menu_id() == id)
+    }
+}
+fn tray_icon(name: &str) -> Result<tray_icon::TrayIcon> {
+    use muda::{Menu, MenuItem, PredefinedMenuItem};
+    use resvg::{tiny_skia, usvg};
+    use tray_icon::{Icon, TrayIconBuilder};
+
+    let menu = Menu::new();
+    for (action, label) in [
+        (TrayAction::Show, "Показать окно"),
+        (TrayAction::Projects, "Все проекты"),
+        (TrayAction::Mcp, "Подключение MCP"),
+        (TrayAction::Hide, "Скрыть окно"),
+        (TrayAction::Quit, "Завершить Forma"),
+    ] {
+        if matches!(action, TrayAction::Hide) {
+            menu.append(&PredefinedMenuItem::separator())?;
+        }
+        menu.append(&MenuItem::with_id(action.menu_id(), label, true, None))?;
+    }
+
+    let size = if cfg!(target_os = "macos") { 18 } else { 32 };
+    let tree = usvg::Tree::from_str(
+        include_str!("../ui/forma.svg"),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )?;
+    let scale = size as f32 / tree.size().width();
+    let mut image = tiny_skia::Pixmap::new(size, size).expect("fixed tray icon size");
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut image.as_mut(),
+    );
+    let rgba = image
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect();
+    let icon = Icon::from_rgba(rgba, size, size)?;
+    let builder = TrayIconBuilder::new()
+        .with_tooltip(name)
+        .with_menu(Box::new(menu));
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_icon(icon);
+    Ok(builder.build()?)
+}
 enum EventMsg {
     Request(String),
     Reply(u64, String),
     Refresh(String),
+    Tray(TrayAction),
     Shutdown,
 }
 fn page_html(dev: bool, live_assets: bool) -> String {
@@ -83,6 +165,14 @@ fn page_html(dev: bool, live_assets: bool) -> String {
         .replace(
             "/*LIBRARY*/",
             &asset("library.js", include_str!("../ui/library.js")),
+        )
+        .replace(
+            "/*ANIMATION*/",
+            &asset("animation.js", include_str!("../ui/animation.js")),
+        )
+        .replace(
+            "/*ANIMATIONCSS*/",
+            &asset("animation.css", include_str!("../ui/animation.css")),
         );
     if dev {
         html.replace("<body>", "<body class=\"dev\">")
@@ -150,6 +240,8 @@ pub fn start(mut db: Store) -> Result<()> {
                     "icons.svg",
                     "library.js",
                     "fonts.css",
+                    "animation.js",
+                    "animation.css",
                 ]
                 .map(|file| {
                     std::fs::metadata(
@@ -184,8 +276,9 @@ pub fn start(mut db: Store) -> Result<()> {
             }
         });
     }
+    let name = if dev { "Forma Dev" } else { "Forma" };
     let builder = WindowBuilder::new()
-        .with_title(if dev { "Forma Dev" } else { "Forma" })
+        .with_title(name)
         .with_inner_size(LogicalSize::new(1360., 844.))
         .with_min_inner_size(LogicalSize::new(930., 600.));
     #[cfg(target_os = "macos")]
@@ -214,14 +307,44 @@ pub fn start(mut db: Store) -> Result<()> {
         use wry::WebViewBuilderExtUnix;
         builder.build_gtk(win.default_vbox().unwrap())?
     };
+    let tray_events = events.create_proxy();
+    muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: muda::MenuEvent| {
+        if let Some(action) = TrayAction::from_menu_id(event.id().as_ref()) {
+            let _ = tray_events.send_event(EventMsg::Tray(action));
+        }
+    })));
+    let mut tray = None;
+    const SAVE_AND_QUIT: &str = "window.prepareClose ? window.prepareClose() : window.ipc.postMessage(JSON.stringify({action:'shutdown'}))";
     events.run(move |e, _, flow| {
         *flow = ControlFlow::Wait;
+        let show_window = || {
+            win.set_visible(true);
+            win.set_minimized(false);
+            win.set_focus();
+        };
         match e {
+            Event::NewEvents(StartCause::Init) if tray.is_none() => {
+                match tray_icon(name) {
+                    Ok(icon) => tray = Some(icon),
+                    Err(error) => eprintln!("Forma tray: {error:#}"),
+                }
+            }
+            Event::Reopen { has_visible_windows: false, .. } => show_window(),
+            Event::UserEvent(EventMsg::Tray(action)) => match action {
+                TrayAction::Show => show_window(),
+                TrayAction::Projects | TrayAction::Mcp => {
+                    show_window();
+                    let command = if matches!(action, TrayAction::Projects) { "allProjects" } else { "mcp" };
+                    let _ = web.evaluate_script(&format!("if (typeof runCommand === 'function') runCommand({});", json!(command)));
+                }
+                TrayAction::Hide => win.set_visible(false),
+                TrayAction::Quit => { let _ = web.evaluate_script(SAVE_AND_QUIT); }
+            },
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let _ = web.evaluate_script("window.prepareClose ? window.prepareClose() : window.ipc.postMessage(JSON.stringify({action:'shutdown'}))");
+                let _ = web.evaluate_script(SAVE_AND_QUIT);
             },
             Event::UserEvent(EventMsg::Shutdown) => *flow = ControlFlow::Exit,
             Event::WindowEvent {event: WindowEvent::ThemeChanged(theme), ..} => {

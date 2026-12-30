@@ -48,6 +48,8 @@ w.eval(
   ui('editor.js').replace('\ninit()', '\nwindow.ready=init()') +
     '\n' +
     ui('library.js') +
+    '\n' +
+    ui('animation.js') +
     '\nwindow.run=async(str)=>await eval(str)',
 )
 const call = (cmd) => w.run('runCommand(' + JSON.stringify(cmd) + ',$("#brand"))')
@@ -190,6 +192,87 @@ async function test() {
   assert.equal(await w.run('doc.name'), 'Copy · Восстановлено')
   assert.notEqual(await w.run('doc.id'), originalID)
   assert.equal(await w.run('workspace.tabs.length'), 5)
+  await w.run("addNode({id:'moving',name:'Moving rectangle',type:'rect',x:10,y:15,w:40,h:30,fill:'#345CF4'})")
+  await call('anim:toggle')
+  assert.ok($('#animationTimeline'))
+  await call('anim:key')
+  await w.run('seekAnimation(500)')
+  await until(() => w.run('animationPoses.moving'))
+  await w.run("changeProp('x',110)")
+  assert.equal(await w.run('obj("moving").x'), 10)
+  assert.equal(await w.run('obj("moving").keyframes[1].values.x'), 110)
+  await w.run('seekAnimation(250)')
+  await until(() => w.run('Math.abs(animationPoses.moving.x-60)<0.001'))
+  const scale = $('#animationScrub')
+  await call('anim:zoomIn')
+  assert.equal($('#animationZoom').textContent, '150%')
+  await call('anim:fit')
+  assert.equal($('#animationZoom').textContent, '100%')
+  assert.equal($('#animationScrub'), scale)
+  key($('.timeline-resize'), 'ArrowUp')
+  assert.match($('main').style.getPropertyValue('--timeline-height'), /px$/)
+  const tracks = $('#animationTracks')
+  const originalKey = $('[data-anim-key="500"]')
+  originalKey.parentElement.getBoundingClientRect = () => ({ width: 1000 })
+  tracks.setPointerCapture = () => {}
+  const pointer = (node, type, clientX, shiftKey = false) =>
+    node.dispatchEvent(new w.MouseEvent(type, { bubbles: true, clientX, shiftKey }))
+  pointer(originalKey, 'pointerdown', 500)
+  pointer(tracks, 'pointermove', 580, true)
+  pointer(tracks, 'pointerup', 580)
+  await until(() => w.run('timelineKey(obj("moving"))?.time === 600'))
+  await call('undo')
+  const marker = $('[data-anim-key="500"]')
+  marker.click()
+  assert.equal(d.activeElement, marker)
+  assert.ok($('[data-c="anim:delete"] use').getAttribute('href').endsWith('i-trash'))
+  await call('anim:copy')
+  await w.run('seekAnimation(700)')
+  await call('anim:paste')
+  assert.equal(await w.run('obj("moving").keyframes.at(-1).values.x'), 110)
+  const time = $('#animationKeyTime')
+  time.value = 800
+  time.dispatchEvent(new w.Event('change'))
+  await until(() => w.run('timelineKey(obj("moving"))?.time === 800'))
+  const easing = $('#animationEasing')
+  easing.value = 'ease-in-out'
+  easing.dispatchEvent(new w.Event('change'))
+  await until(() => w.run('timelineKey(obj("moving"))?.easing === "ease-in-out"'))
+  $('[data-anim-key="800"]').click()
+  assert.equal(key(d.activeElement, 'Delete'), false)
+  await until(() => w.run('obj("moving")?.keyframes.length === 2'))
+  await call('undo')
+  assert.equal(await w.run('obj("moving").keyframes.at(-1).time'), 800)
+  await call('redo')
+  assert.equal(await w.run('obj("moving").keyframes.at(-1).time'), 500)
+  await call('anim:loop')
+  assert.equal($('[data-c="anim:loop"]').getAttribute('aria-pressed'), 'true')
+  await call('anim:export')
+  assert.ok($('#animationFormat option[value="gif"]'))
+  await call('close')
+  await call('anim:close')
+  assert.equal(await w.run('animationTime'), 0)
+  assert.equal(await w.run('obj("moving").x'), 10)
+  const keyed = (await w.run("rpc('load')")).doc
+  await call('prototype')
+  assert.ok(d.querySelector('#props [data-prop="transitionDuration"]'))
+  assert.ok(d.querySelector('#props option[value="smart"]'))
+  assert.ok(!$('#toast').textContent.includes('before initialization'))
+  await call('design')
+  assert.ok(JSON.stringify(keyed).includes('keyframes'))
+  await call('mcp')
+  const client = $('#mcpClient')
+  function chooseMcp(id) {
+    client.value = id
+    client.dispatchEvent(new w.Event('change'))
+    return $('#mcpConfig').textContent
+  }
+  assert.match(chooseMcp('claude'), /^claude mcp add --transport stdio --scope user forma -- /)
+  assert.match(chooseMcp('opencode'), /^opencode mcp add forma --global -- /)
+  assert.equal(JSON.parse(chooseMcp('opencode1')).mcp.forma.command[1], '--mcp')
+  assert.equal(JSON.parse(chooseMcp('vscode')).servers.forma.type, 'stdio')
+  assert.equal(JSON.parse(chooseMcp('cursor')).mcpServers.forma.args[0], '--mcp')
+  await call('close')
   await w.run('persistSpace(true)')
   const savedPost = w.ipc.postMessage
   let closed = false
