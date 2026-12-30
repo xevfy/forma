@@ -40,8 +40,10 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/windows.ps1
-          $portable = (Get-ChildItem dist -File -Exclude 'Forma-Setup-x64.exe').FullName
-          Compress-Archive -Path $portable -DestinationPath forma-windows.zip
+          $portable = Get-ChildItem -LiteralPath dist -File |
+            Where-Object { $_.Name -ne 'Forma-Setup-x64.exe' } |
+            Select-Object -ExpandProperty FullName
+          Compress-Archive -LiteralPath $portable -DestinationPath forma-windows.zip
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y patchelf libfuse2 librsvg2-bin gstreamer1.0-plugins-base
