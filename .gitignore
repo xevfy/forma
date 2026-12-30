@@ -1,0 +1,6 @@
+/target/
+/dist/
+.DS_Store
+*.sqlite3*
+/node_modules/
+/test-results/

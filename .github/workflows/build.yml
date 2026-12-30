@@ -1,0 +1,56 @@
+name: Desktop and stdio
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install UI test dependencies
+        run: npm ci
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libwayland-dev libxkbcommon-dev libssl-dev fonts-dejavu-core
+      - name: Test headless
+        run: cargo test --release --locked --no-default-features
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Check Rust diagnostics
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test desktop bridge
+        run: cargo test --release --locked
+      - name: Test navigation and recovery
+        run: npm test
+      - if: runner.os == 'Windows'
+        run: |
+          ./scripts/windows.ps1
+          Compress-Archive -Path dist/* -DestinationPath forma-windows.zip
+      - if: runner.os == 'Linux'
+        run: |
+          ./scripts/linux.sh
+          tar -czf forma-linux.tar.gz -C dist .
+      - if: runner.os == 'macOS'
+        run: |
+          ./scripts/macos.sh
+          ditto -c -k --keepParent dist/Forma.app Forma-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Forma-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            forma-windows.zip
+            Forma-macos.zip
+            forma-linux.tar.gz

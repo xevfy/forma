@@ -1,0 +1,9 @@
+{
+  "name": "forma-desktop-tests",
+  "private": true,
+  "scripts": {
+    "test": "node tests/navigation.cjs"
+  },
+  "engines": { "node": ">=24" },
+  "devDependencies": { "jsdom": "31.3.0" }
+}

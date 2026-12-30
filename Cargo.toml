@@ -1,0 +1,36 @@
+[package]
+name = "forma"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "Local-first vector design editor and MCP server for macOS, Windows and Linux"
+repository = "https://github.com/xevfy/forma"
+
+[dependencies]
+imagesize="0.15"
+anyhow="1"
+serde_json = {version="1",features=["preserve_order"]}
+base64="0.22"
+uuid={ version="1",features=["v4"] }
+rusqlite={version="0.43", features=["bundled","backup"]}
+dirs="7"
+flate2="1"
+wry={version="0.58",optional=true}
+tao={version="0.38",optional=true}
+muda={version="0.22",optional=true}
+rfd={version="0.18",optional=true}
+resvg={version="0.51",default-features=false,features=["text","system-fonts","raster-images"]}
+svgtypes="0.16"
+geo={version="0.33",default-features=false}
+
+[profile.release]
+opt-level = "s"
+strip = true
+[profile.dev]
+debug=0
+
+[features]
+default=["desktop"]
+desktop=["dep:wry","dep:tao","dep:muda","dep:rfd"]
+live=["desktop"]
