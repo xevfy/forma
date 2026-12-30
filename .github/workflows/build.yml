@@ -37,6 +37,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: choco install nsis -y --no-progress
       - if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           ./scripts/windows.ps1
           $portable = (Get-ChildItem dist -File -Exclude 'Forma-Setup-x64.exe').FullName
