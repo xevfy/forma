@@ -120,8 +120,11 @@ impl Drop for Session {
 }
 impl Session {
     fn start(dir: &Temp, arg: &str) -> Self {
+        Self::start_args(dir, &[arg])
+    }
+    fn start_args(dir: &Temp, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forma"))
-            .arg(arg)
+            .args(args)
             .env("FORMA_HOME", &dir.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -211,9 +214,9 @@ fn auto_layout_mask_components_and_exports() {
     ui.bridge(json!({"action":"new","name":"Components"}));
     let state=ui.bridge(json!({"action":"edit","rev":1,"ops":[
  {"op":"color","name":"primary","value":"#5375FF"},
- {"op":"add","node":{"type":"component","id":"button","w":200,"h":60,"fill":"$primary","layout":"row","gap":10,"padding":12,"children":[{"type":"ellipse","w":24,"h":24},{"type":"text","id":"label","text":"Main","fillW":true}]}},
+ {"op":"add","node":{"type":"component","id":"button","w":200,"h":60,"minW":140,"fill":"$primary","layout":"row","gap":10,"padding":12,"align":"center","children":[{"type":"ellipse","w":24,"h":24},{"type":"text","id":"label","text":"Main","fillW":true}]}},
  {"op":"add","node":{"type":"instance","id":"other","master":"button","overrides":{"label":{"text":"<OK>"}}}},
- {"op":"add","node":{"type":"group","id":"picture","mask":true,"children":[{"type":"ellipse"},{"type":"rect"}]}}
+ {"op":"add","node":{"type":"group","id":"picture","mask":true,"children":[{"type":"ellipse"},{"type":"rect","name":"Masked content"}]}}
  ]}));
     let svg = state["scene"].as_str().unwrap();
     for expected in ["clipPath", "Main", "&lt;OK&gt;", "#5375FF"] {
@@ -223,7 +226,14 @@ fn auto_layout_mask_components_and_exports() {
     assert_eq!(text["w"].as_f64(), Some(142.));
     assert_eq!(text["x"].as_f64(), Some(46.));
     let html = ui.bridge(json!({"action":"code","id":"button","format":"html"}));
-    assert!(html.as_str().unwrap().contains("display: flex"));
+    let html = html.as_str().unwrap();
+    assert!(html.contains("min-width: 140px;display: flex;flex-direction: row;"));
+    assert!(html.contains("column-gap: 10px;padding: 12px 12px 12px 12px;align-items: center;"));
+    assert!(!html.contains(r"\n"));
+    let mask = ui.bridge(json!({"action":"code","id":"picture","format":"html"}));
+    let mask = mask.as_str().unwrap();
+    assert!(mask.contains("clip-path="));
+    assert!(!mask.contains(r#"data-layer="Masked content""#));
     ui.bridge(json!({"action":"edit","rev":2,"ops":[{"op":"detach","id":"other"}]}));
     let other = ui.bridge(json!({"action":"code","id":"other","format":"svg"}));
     assert!(other.as_str().unwrap().contains("&lt;OK&gt;"));
@@ -490,6 +500,10 @@ fn shared_images_survive_undo_export_and_reopen() {
     let portable = second.bridge(json!({"action":"code","file":file,"id":file,"format":"forma"}));
     let doc: V = serde_json::from_str(portable.as_str().unwrap()).unwrap();
     assert_eq!(doc["images"]["photo"], data);
+    let html = second.bridge(json!({"action":"code","file":file,"id":"img","format":"html"}));
+    let html = html.as_str().unwrap();
+    assert!(html.contains(r#"id="node-img-img-photo""#));
+    assert!(html.contains(r##"xlink:href="#node-img-img-photo""##));
     let mut ai = Session::start(&dir, "--mcp");
     let res = ai.tool("read_design", json!({"file":file}));
     assert!(!res.to_string().contains("data:image/"));
@@ -497,4 +511,201 @@ fn shared_images_survive_undo_export_and_reopen() {
         ai.tool("render_design", json!({"file":file,"id":"img"}))["type"],
         "image"
     );
+}
+
+#[test]
+fn scoped_mcp_draws_and_renders_only_its_project() {
+    let dir = Temp::new();
+    let mut ui = Session::start(&dir, "--bridge");
+    let allowed = ui.bridge(json!({"action":"new","name":"Allowed"}));
+    let file = allowed["doc"]["id"].as_str().unwrap();
+    let other = ui.bridge(json!({"action":"new","name":"Other"}));
+    let other_id = &other["doc"]["id"];
+
+    let checked = ui.bridge(json!({"action":"mcp_check","file":file}));
+    assert_eq!(checked["projects"], 1);
+    assert_eq!(checked["tools"], 7);
+
+    for protocol in ["2024-11-05", "2025-03-26", "2025-11-25"] {
+        let mut client = Session::start_args(&dir, &["--mcp", "--file", file]);
+        let initialized = client.ask(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":protocol}}));
+        assert_eq!(initialized["result"]["protocolVersion"], protocol);
+        let listed = client.tool("list_files", json!({}));
+        assert_eq!(listed["active"], file);
+        assert_eq!(listed["files"].as_array().unwrap().len(), 1);
+        let tools = client.ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert!(
+            !tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "create_file")
+        );
+        for tool in [
+            "read_design",
+            "apply_design",
+            "undo_design",
+            "render_design",
+            "export_design",
+            "create_file",
+        ] {
+            let denied = client.ask(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":tool,"arguments":{"file":other_id,"rev":1,"name":"Unexpected"}}}));
+            assert_eq!(denied["result"]["isError"], true, "{tool}: {denied}");
+        }
+    }
+
+    let mut client = Session::start_args(&dir, &["--mcp", "--file", file]);
+    let read = client.tool("read_design", json!({}));
+    assert_eq!(read["file"], file);
+    let revised = client.tool("apply_design", json!({"file":file,"rev":read["rev"],"ops":[
+        {"op":"add","node":{"id":"card","type":"frame","name":"Card","w":280,"h":120,"layout":"column","padding":16,"gap":10,"children":[
+          {"id":"title","type":"text","text":"Card title","w":200,"h":30,"fillW":true},
+          {"id":"action","type":"rect","w":90,"h":32,"fill":"#345CF4"}
+        ]}}
+    ]}));
+    assert_eq!(revised["rev"], 2);
+    let card = client.tool("read_design", json!({"id":"card"}));
+    assert_eq!(card["doc"]["children"][0]["id"], "title");
+    assert_eq!(card["doc"]["children"][0]["w"].as_f64(), Some(248.));
+    let preview = client.tool("render_design", json!({"id":"card"}));
+    assert_eq!(preview["mimeType"], "image/png");
+    assert!(preview["data"].as_str().unwrap().starts_with("iVBOR"));
+    let html = client.tool("export_design", json!({"id":"card","format":"html"}));
+    assert!(html.as_str().unwrap().contains("Card title"));
+    assert_eq!(
+        ui.bridge(json!({"action":"load","file":other_id}))["rev"],
+        1
+    );
+}
+
+#[test]
+fn switching_variants_keeps_text_overrides_and_shared_typography() {
+    let dir = Temp::new();
+    let mut ui = Session::start(&dir, "--bridge");
+    let file = ui.bridge(json!({"action":"new","name":"Design system"}))["doc"]["id"].clone();
+    let created = ui.bridge(json!({"action":"edit","file":file,"rev":1,"ops":[
+        {"op":"add","node":{"type":"component","id":"idle","name":"Idle","w":100,"h":40,"fill":"#FFFFFF","children":[{"type":"text","id":"idle-title","name":"Label","text":"Idle","fontSize":14,"w":70,"h":32}]}},
+        {"op":"add","node":{"type":"component","id":"active","name":"Active","w":120,"h":40,"fill":"#3544FF","children":[{"type":"text","id":"active-title","name":"Label","text":"Active","fontSize":14,"w":70,"h":32}]}},
+        {"op":"add","node":{"type":"text","id":"style-source","name":"Title","text":"Sample","fontSize":24,"w":100,"h":36}},
+        {"op":"variants","ids":["idle","active"],"name":"Button"},
+        {"op":"text_style","mode":"save","id":"title-style","source":"style-source","name":"Title"},
+        {"op":"text_style","mode":"apply","id":"title-style","ids":["idle-title","active-title"]},
+        {"op":"add","node":{"type":"instance","id":"button","name":"Button","master":"idle","linked":true,"x":10,"y":15,"w":100,"h":40}}
+    ]}));
+    let page = &created["doc"]["children"][0]["children"];
+    assert_eq!(page[0]["variantSet"], page[1]["variantSet"]);
+    let text_id = page[3]["children"][0]["id"].clone();
+    assert_eq!(page[3]["children"][0]["fontSize"], 24);
+    let shifted = ui.bridge(json!({"action":"edit","file":file,"rev":2,"ops":[
+        {"op":"update","id":text_id,"props":{"text":"My button"}},
+        {"op":"update","id":"button","props":{"master":"active"}},
+        {"op":"update","id":"style-source","props":{"fontSize":30}},
+        {"op":"text_style","mode":"save","id":"title-style","source":"style-source","name":"Title"}
+    ]}));
+    let button = &shifted["doc"]["children"][0]["children"][3];
+    assert_eq!(button["master"], "active");
+    assert_eq!(button["fill"], "#3544FF");
+    assert_eq!(button["x"].as_f64(), Some(10.));
+    assert_eq!(button["children"][0]["id"], text_id);
+    assert_eq!(button["children"][0]["text"], "My button");
+    assert_eq!(button["children"][0]["fontSize"], 30);
+
+    let restored = ui.bridge(json!({"action":"undo","file":file,"rev":3}));
+    assert_eq!(
+        restored["doc"]["children"][0]["children"][3]["master"],
+        "idle"
+    );
+    assert_eq!(
+        restored["doc"]["textStyles"]["title-style"]["props"]["fontSize"],
+        24
+    );
+}
+
+#[test]
+fn scene_patch_reuses_unchanged_root_content() {
+    let dir = Temp::new();
+    let mut ui = Session::start(&dir, "--bridge");
+    let file = ui.bridge(json!({"action":"new","name":"Scene patch"}))["doc"]["id"].clone();
+    ui.bridge(json!({"action":"edit","file":file,"rev":1,"trackScene":true,"ops":[
+        {"op":"add","node":{"id":"rect","type":"rect","w":10,"h":10}},
+        {"op":"add","node":{"id":"frame","type":"frame","x":100,"w":50,"h":50,"children":[{"id":"label","type":"text","text":"Frame","w":48,"h":24}]}}
+    ]}));
+    let revised = ui.bridge(
+        json!({"action":"edit","file":file,"rev":2,"trackScene":true,"sceneBase":2,"ops":[
+            {"op":"update","id":"label","props":{"text":"Changed"}}
+        ]}),
+    );
+    assert!(revised["scene"].is_null());
+    let patches = revised["sceneChanges"].as_array().unwrap();
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0][0], 1);
+    assert_eq!(patches[0][1], "frame");
+    assert!(patches[0][2].as_str().unwrap().contains("Changed"));
+    let inserted = ui.bridge(
+        json!({"action":"edit","file":file,"rev":3,"trackScene":true,"sceneBase":3,"ops":[
+            {"op":"add","node":{"id":"new","type":"rect","w":10,"h":10}}
+        ]}),
+    );
+    assert!(
+        inserted["scene"]
+            .as_str()
+            .unwrap()
+            .contains(r#"data-node="new""#)
+    );
+    assert!(inserted["sceneChanges"].is_null());
+}
+
+#[test]
+fn cross_project_library_keeps_dependencies_variants_colors_and_media() {
+    let dir = Temp::new();
+    let mut ui = Session::start(&dir, "--bridge");
+    let source = ui.bridge(json!({"action":"new","name":"Library"}))["doc"]["id"].clone();
+    let photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    ui.bridge(json!({"action":"edit","file":source,"rev":1,"ops":[
+        {"op":"color","name":"brand","value":"#3544FF"},
+        {"op":"images","values":{"photo":photo}},
+        {"op":"add","node":{"id":"icon","name":"Icon","type":"component","w":24,"h":24,"children":[
+          {"id":"photo","type":"image","w":20,"h":20,"src":"asset:photo"}
+        ]}},
+        {"op":"add","node":{"id":"idle","name":"Idle","type":"component","fill":"$brand","w":120,"h":40,"children":[]}},
+        {"op":"add","parent":"idle","node":{"id":"icon-instance","type":"instance","master":"icon","linked":true,"w":24,"h":24}},
+        {"op":"add","node":{"id":"active","name":"Active","type":"component","w":120,"h":40,"children":[]}},
+        {"op":"variants","name":"Button","ids":["idle","active"]}
+    ]}));
+    let catalog = ui.bridge(json!({"action":"library_components","file":source}));
+    assert_eq!(catalog.as_array().unwrap().len(), 3);
+    let copied = ui.bridge(json!({"action":"copy_library_component","file":source,"id":"idle"}));
+    let target = ui.bridge(json!({"action":"new","name":"Design"}))["doc"]["id"].clone();
+    let mut ops = vec![json!({"op":"images","values":copied["images"]})];
+    ops.extend(
+        copied["masters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| json!({"op":"add","node":node})),
+    );
+    ops.push(json!({"op":"add","node":{"id":"use-button","type":"instance","master":copied["master"],"linked":true,"w":120,"h":40}}));
+    let result = ui.bridge(json!({"action":"edit","file":target,"rev":1,"ops":ops}));
+    let roots = result["doc"]["children"][0]["children"].as_array().unwrap();
+    let button = roots
+        .iter()
+        .find(|node| node["id"] == "use-button")
+        .unwrap();
+    assert_eq!(button["fill"], "#3544FF");
+    let nested = &button["children"][0];
+    assert_ne!(nested["master"], "icon");
+    assert!(roots.iter().any(|node| node["id"] == nested["master"]));
+    let asset = nested["children"][0]["src"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("asset:")
+        .unwrap();
+    assert_eq!(result["doc"]["images"][asset], photo);
+    let variants = roots
+        .iter()
+        .filter(|node| node["variantFamily"] == "Button")
+        .collect::<Vec<_>>();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0]["variantSet"], variants[1]["variantSet"]);
+    assert_eq!(ui.bridge(json!({"action":"load","file":source}))["rev"], 2);
 }

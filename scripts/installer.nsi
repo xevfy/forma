@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 Name "Forma"
 !ifndef VERSION
-!define VERSION "0.1.0-alpha.2"
+!define VERSION "0.1.0-alpha.3"
 !endif
 !ifndef SOURCE_DIR
 !define SOURCE_DIR "..\dist"

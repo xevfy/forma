@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-alpha.3
+
+- Export fill-width auto-layout frames as responsive HTML, with optional semantic tags and category filters.
+- Preserve HTML layout declarations, embedded image references, and masked content during export.
+- Reuse the committed editor state and replace updated SVG branches while preserving the other layers.
+- Test the local MCP server from the setup dialog and scope its tools to one project.
+- Group components into variants, share text styles within a project, and copy components with their dependencies between projects.
+- Edit keyframe poses on the canvas, select multiple keys, and customize easing with a Bézier curve.
+
 ## 0.1.0-alpha.2
 
 - Windows per-user .exe installer and Linux AppImage packaging.

@@ -58,9 +58,21 @@ pub fn validate(node: &V) -> Result<()> {
         previous = time;
         let ease = s(key, "easing");
         ensure!(
-            ["", "linear", "ease-in", "ease-out", "ease-in-out", "step"].contains(&ease),
+            [
+                "",
+                "linear",
+                "ease-in",
+                "ease-out",
+                "ease-in-out",
+                "step",
+                "bezier"
+            ]
+            .contains(&ease),
             "Неверное сглаживание"
         );
+        if ease == "bezier" {
+            bezier_curve(key).context("Для кривой нужны четыре значения от 0 до 1")?;
+        }
         for (property, value) in key["values"].as_object().context("Нужны свойства ключа")?
         {
             ensure!(
@@ -137,6 +149,41 @@ pub fn ease(t: f64, mode: &str) -> f64 {
         _ => t,
     }
 }
+fn bezier_curve(key: &V) -> Option<[f64; 4]> {
+    let curve = key["curve"].as_array()?;
+    let [x1, y1, x2, y2] = curve.as_slice() else {
+        return None;
+    };
+    let values = [x1.as_f64()?, y1.as_f64()?, x2.as_f64()?, y2.as_f64()?];
+    values
+        .iter()
+        .all(|v| (0. ..=1.).contains(v))
+        .then_some(values)
+}
+
+fn key_ease(progress: f64, key: &V) -> f64 {
+    let mode = s(key, "easing");
+    if mode != "bezier" || !(0. ..1.).contains(&progress) || progress == 0. {
+        return ease(progress, mode);
+    }
+    let Some([x1, y1, x2, y2]) = bezier_curve(key) else {
+        return progress;
+    };
+    let cubic = |t: f64, a: f64, b: f64| {
+        let u = 1. - t;
+        3. * u * u * t * a + 3. * u * t * t * b + t * t * t
+    };
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..20 {
+        let t = (lo + hi) / 2.;
+        if cubic(t, x1, x2) < progress {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    cubic((lo + hi) / 2., y1, y2)
+}
 fn blend(a: &V, b: &V, t: f64) -> V {
     if t <= 0. {
         return a.clone();
@@ -187,7 +234,7 @@ pub fn sample(doc: &V, node: &V, time: f64) -> V {
             } else {
                 1.
             };
-            out[property] = blend(&start.1, &value, ease(progress, s(key, "easing")));
+            out[property] = blend(&start.1, &value, key_ease(progress, key));
             break;
         }
         if !keys.is_empty()
@@ -449,6 +496,20 @@ mod tests {
         assert_eq!(num(&node, "x"), 0.);
         assert_eq!(half["y"], 12);
     }
+    #[test]
+    fn custom_curve_eases_the_animated_value() {
+        let node = json!({"x":0,"keyframes":[
+            {"time":1000,"values":{"x":100},"easing":"bezier","curve":[0.25,0.75,0.25,1]}
+        ]});
+        validate(&node).unwrap();
+        assert_eq!(num(&sample(&json!({}), &node, 0.), "x"), 0.);
+        assert!(num(&sample(&json!({}), &node, 500.), "x") > 70.);
+        assert_eq!(num(&sample(&json!({}), &node, 1000.), "x"), 100.);
+        let mut invalid = node;
+        invalid["keyframes"][0]["curve"][2] = json!(1.1);
+        assert!(validate(&invalid).is_err());
+    }
+
     #[test]
     fn invalid_and_duplicate_keys_are_rejected() {
         for node in [

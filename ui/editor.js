@@ -101,7 +101,7 @@ window.receive = (n, v) => {
   v.error ? waiter.reject(Error(v.error)) : waiter.resolve(v.data)
 }
 function rpc(action, opts = {}) {
-  const q = { ...opts, action, seq: ++seq }
+  const q = { ...opts, action, trackScene: true, seq: ++seq }
   if (
     doc?.images &&
     opts.file === doc.id &&
@@ -176,7 +176,7 @@ const obj = (id) => index.get(id)?.n,
       h: Math.max(...arr.map((r) => r.y + r.h)) - y,
     }
   },
-  selectedBox = () => union(sel.map(box).filter(Boolean)),
+  selectedBox = () => union(sel.map(poseBox).filter(Boolean)),
   descendant = (id, ancestor) => {
     while (parent(id)) {
       if (parent(id).id === ancestor) return true
@@ -215,8 +215,13 @@ function reindex() {
 function remember() {
   return rpc('select', { file: doc.id, page: page.id, selection: sel })
 }
-function select(ids, save = true) {
-  sel = [...new Set(ids)].filter((id) => index.has(id) && !ids.some((a) => a !== id && descendant(id, a)))
+function select(ids, save = true, keepTimelineKeys = false) {
+  const next = [...new Set(ids)].filter(
+    (id) => index.has(id) && !ids.some((a) => a !== id && descendant(id, a)),
+  )
+  if (save && !keepTimelineKeys && (next.length !== sel.length || next.some((id, i) => id !== sel[i])))
+    selectedTimelineKeys = []
+  sel = next
   if (!sel.includes(editingPath) || one()?.type !== 'path') editingPath = ''
   for (let id of sel)
     while (parent(id) && parent(id) !== page) {
@@ -304,9 +309,20 @@ function ingest(st, selection, fitView = false) {
     searching = false
   }
   reindex()
-  world.innerHTML = st.scene
-  loadImages(world)
+  if (st.sceneChanges) {
+    const fragment = document.createElementNS(world.namespaceURI, 'g')
+    for (const [position, , markup] of st.sceneChanges) {
+      fragment.innerHTML = markup
+      const layer = fragment.firstElementChild
+      world.children[position].replaceWith(layer)
+      loadImages(layer)
+    }
+  } else {
+    world.innerHTML = st.scene
+    loadImages(world)
+  }
   delete st.scene
+  delete st.sceneChanges
   header()
   dock()
   leftHeader()
@@ -326,9 +342,15 @@ function mutate(action, args, selection, fitView = false) {
     pg = page.id
   inFlight++
   const perform = async () => {
-    if (doc.id !== key) return
+    if (doc.id !== key || page.id !== pg) return
     try {
-      const st = await rpc(action, { file: key, page: pg, rev: state.rev, ...args })
+      const sceneBase = animationOpen ? undefined : state.rev
+      let st = await rpc(action, { file: key, page: pg, rev: state.rev, sceneBase, ...args })
+      if (st.sceneChanges?.some(([position, id]) => world.children[position]?.dataset.node !== id)) {
+        const created = st.created
+        st = await rpc('load', { file: key })
+        st.created = created
+      }
       ingest(st, selection, fitView)
       return st
     } catch (e) {
@@ -556,10 +578,22 @@ function overlay(extra = '') {
     if (!n.done)
       markup += `<button data-c="note:${i}" class="note" title="${esc(n.text)}" style="left:${ox + n.x * z}px;top:${oy + n.y * z}px">${i + 1}</button>`
   if (!editingPath && !drag && hover && box(hover) && !sel.includes(hover) && tool === 'select')
-    markup += selectionOutline(box(hover), false, true, obj(hover).rotation)
+    markup += selectionOutline(
+      poseBox(hover),
+      false,
+      true,
+      (animationOpen ? animationPoses[hover]?.rotation : null) ?? obj(hover).rotation,
+    )
   if (!drag?.hide && sel.length && tool === 'select' && !editingPath) {
     if (sel.length > 1)
-      for (const id of sel) if (box(id)) markup += selectionOutline(box(id), false, true, obj(id).rotation)
+      for (const id of sel)
+        if (box(id))
+          markup += selectionOutline(
+            poseBox(id),
+            false,
+            true,
+            (animationOpen ? animationPoses[id]?.rotation : null) ?? obj(id).rotation,
+          )
     markup += selectionOutline(selectedBox(), true, false, sel.length === 1 ? one()?.rotation : 0)
   }
   if (pen.length) markup += pathOverlay(pen)
@@ -577,6 +611,7 @@ function leftHeader() {
       : '') +
     `<div class="layerTitle"><h3>${leftTab === 'layers' ? 'Слои' : 'Компоненты'}${sp}${btn(leftTab === 'layers' ? 'collapse' : 'component', leftTab === 'layers' ? 'chevrons-down-up' : 'plus', leftTab === 'layers' ? 'Свернуть или развернуть' : 'Создать компонент', '', '', 16)}</h3></div>`
 }
+let layerMarkup = ''
 function layers() {
   const row = (n, depth = 0) => {
     const has = n.children?.length && !search,
@@ -592,25 +627,40 @@ function layers() {
   }
   const needle = search.toLowerCase(),
     matches = (n) => (n.name + ' ' + (n.text || '')).toLowerCase().includes(needle)
-  $('#tree').innerHTML =
+  const markup =
     leftTab === 'layers'
       ? (search
           ? items.filter((i) => matches(i.n)).map((it) => row(it.n))
           : page.children.map((n) => row(n))
         ).join('') || '<div class="block dim">Нет слоёв</div>'
-      : (walk(doc)
-          .filter((n) => n.type === 'component' && matches(n))
+      : '<div class="block">' +
+        btn(
+          'componentLibraries',
+          'folder-open',
+          'Компоненты из других проектов',
+          'soft',
+          'Из другого проекта',
+        ) +
+        '</div>' +
+        (mainComponents()
+          .filter(matches)
           .map((n) =>
             btn(
               'instance:' + n.id,
               'component',
               'Вставить экземпляр',
               'menuitem purple',
-              esc(n.name) + sp + ico('plus', 14),
+              `<span class="ell">${esc(n.variantFamily ? `${n.variantFamily} / ${n.variantName || n.name}` : n.name)}</span>` +
+                sp +
+                ico('plus', 14),
             ),
           )
           .join('') || '<div class="block dim">Выделите слои и создайте компонент через ⌥⌘K.</div>') +
         palette()
+  if (markup !== layerMarkup) {
+    $('#tree').innerHTML = markup
+    layerMarkup = markup
+  }
 }
 function palette() {
   return `<section class="block"><h3>Цвета файла${sp}${btn('newcolor', 'plus', 'Создать цвет')}</h3>${Object.entries(
@@ -664,6 +714,112 @@ const section = (title, body = '', actions = '', cl = '') =>
 function paintField(k, c, alpha = null) {
   const value = resolveColor(c)
   return `<div class="flex"><div class="control tint">${swatch(k, c)}<input data-hex="${k}" maxlength="9" value="${esc(value.replace('#', '').toUpperCase())}">${alpha == null ? '' : vl + '<input type="number" class="alpha" data-prop="fillOpacity" value="' + round(alpha * 100) + '"><span>%</span>'}</div>${k === 'fill' ? btn('paint', 'sliders-horizontal', 'Градиент и цвета') : ''}${['fill', 'stroke'].includes(k) ? removeBtn(k) : ''}</div>`
+}
+function mainComponents() {
+  return walk(doc).filter((layer) => layer.type === 'component' && !layer.sourceLayer)
+}
+async function componentLibraryDialog() {
+  const destination = doc.id
+  const files = (await rpc('files')).files.filter((file) => file.id !== destination)
+  if (doc.id !== destination || homeActive) return
+  if (!files.length) return toast('Создайте второй проект для библиотеки компонентов')
+  dialog(
+    'Компоненты из другого проекта',
+    `<div class="stack">
+      <label class="dim" for="componentLibraryFile">Проект</label>
+      <select id="componentLibraryFile">${files.map((file) => `<option value="${esc(file.id)}">${esc(file.name)}</option>`).join('')}</select>
+      <label class="dim" for="componentLibraryMaster">Компонент</label>
+      <select id="componentLibraryMaster"></select>
+      <p>Forma копирует компоненты и их зависимости в текущий проект.</p>
+      <p id="componentLibraryStatus" role="status"></p>
+    </div><div class="actions">${btn('close', '', 'Отмена', '', 'Отмена')}<button id="componentLibraryInsert" type="button" class="primary" disabled>Вставить экземпляр</button></div>`,
+  )
+  const file = $('#componentLibraryFile'),
+    master = $('#componentLibraryMaster'),
+    status = $('#componentLibraryStatus'),
+    insert = $('#componentLibraryInsert')
+  let check = 0
+  async function load() {
+    const current = ++check
+    insert.disabled = true
+    master.disabled = true
+    status.textContent = 'Загружаем компоненты…'
+    master.replaceChildren()
+    try {
+      const assets = await rpc('library_components', { file: file.value })
+      if (current !== check || !master.isConnected) return
+      for (const asset of assets) {
+        const name = asset.family ? `${asset.family} / ${asset.variant || asset.name}` : asset.name
+        master.add(new Option(name, asset.id))
+      }
+      master.disabled = !assets.length
+      insert.disabled = !assets.length
+      status.textContent = assets.length ? '' : 'В этом проекте пока нет компонентов.'
+    } catch (error) {
+      if (current === check) status.textContent = error.message
+    }
+  }
+  file.addEventListener('change', load)
+  insert.addEventListener('click', async () => {
+    const source = file.value,
+      id = master.value,
+      destPage = page.id
+    file.disabled = master.disabled = insert.disabled = true
+    try {
+      const existing = mainComponents().find(
+        (node) => node.libraryOrigin?.file === source && node.libraryOrigin.id === id,
+      )
+      if (existing) {
+        closeModal()
+        return runCommand('instance:' + existing.id)
+      }
+      const payload = await rpc('copy_library_component', { file: source, id })
+      if (!insert.isConnected || doc.id !== destination || page.id !== destPage) return
+      const choice = payload.masters.flatMap(walk).find((component) => component.id === payload.master)
+      if (!choice) throw Error('Компонент не найден')
+      const library = doc.children.find((page) => page.componentLibrary)
+      const parent = library?.id || uid()
+      const ops = imageOps(payload.images)
+      if (!library) {
+        ops.push({ op: 'page', id: parent, name: 'Библиотека компонентов' })
+        ops.push(update(parent, { componentLibrary: true }))
+      }
+      let x = Math.max(0, ...(library?.children || []).map((node) => node.x + node.w + 40))
+      for (const node of payload.masters) {
+        ops.push({ op: 'add', parent, node: { ...node, x, y: 0 } })
+        x += node.w + 40
+      }
+      const at = center(),
+        inserted = uid()
+      ops.push({
+        op: 'add',
+        parent: destPage,
+        node: {
+          id: inserted,
+          type: 'instance',
+          master: choice.id,
+          linked: true,
+          name: choice.name,
+          x: round(at.x - choice.w / 2),
+          y: round(at.y - choice.h / 2),
+          w: choice.w,
+          h: choice.h,
+        },
+      })
+      if (await edit(ops, 'Вставить из библиотеки', [inserted])) closeModal()
+    } catch (error) {
+      status.textContent = error.message
+    } finally {
+      if (insert.isConnected) file.disabled = master.disabled = insert.disabled = false
+    }
+  })
+  await load()
+}
+function canMakeVariants(layers = chosen()) {
+  return (
+    layers.length > 1 &&
+    layers.every((layer) => layer.type === 'component' && !layer.sourceLayer && !index.get(layer.id)?.locked)
+  )
 }
 function properties() {
   if (!page) return
@@ -775,6 +931,37 @@ function properties() {
       btn('more', 'ellipsis', 'Действия'),
     'sectiontitle',
   )
+  if (canMakeVariants()) {
+    html += section(
+      'Варианты',
+      btn('variants', 'component', 'Создать набор вариантов', 'soft', 'Создать набор вариантов'),
+    )
+  } else if (!m && n.type === 'component' && n.variantSet) {
+    html += section(
+      'Вариант компонента',
+      stack(
+        `<span class="dim ell">${esc(n.variantFamily)}</span>`,
+        control('variantName', '', n.variantName || n.name, 'Имя варианта', '', 'text'),
+      ),
+    )
+  } else if (!m && n.type === 'instance') {
+    const masters = mainComponents()
+    const master = masters.find((layer) => layer.id === n.master)
+    if (master?.variantSet) {
+      const variants = masters.filter((layer) => layer.variantSet === master.variantSet)
+      html += section(
+        'Вариант компонента',
+        stack(
+          `<span class="dim ell">${esc(master.variantFamily)}</span>`,
+          selectbox(
+            'master',
+            n.master,
+            variants.map((layer) => [layer.id, layer.variantName || layer.name]),
+          ),
+        ),
+      )
+    }
+  }
   const field = (k, p, def = 0, title = '', suffix = '') => control(k, p, n[k] ?? def, title, suffix)
   const aligns = [
     ['left', 'start-vertical', 'По левому краю'],
@@ -896,6 +1083,23 @@ function properties() {
       'Trebuchet MS',
       'Inter',
     ]
+    if (!m) {
+      const styles = Object.entries(doc.textStyles || {})
+      html += section(
+        'Стиль текста',
+        stack(
+          ...(styles.length
+            ? [
+                selectbox('textStyle', doc.textStyles[n.textStyle] ? n.textStyle : '', [
+                  ['', 'Без стиля'],
+                  ...styles.map(([id, style]) => [id, style.name]),
+                ]),
+              ]
+            : []),
+          btn('textStyles', 'type', 'Управление стилями текста', 'soft', 'Стили текста'),
+        ),
+      )
+    }
     html += section(
       'Текст',
       stack(
@@ -1144,6 +1348,14 @@ function changeProp(key, value) {
     const runs = clone(n.runs)
     runs[+key.slice(8)].fill = value
     return patch({ runs }, 'Цвет фрагмента')
+  }
+  if (key === 'textStyle') {
+    const ids = chosen()
+      .filter((layer) => layer.type === 'text' && !index.get(layer.id)?.locked)
+      .map((layer) => layer.id)
+    if (ids.length)
+      return edit([{ op: 'text_style', mode: 'apply', id: value, ids }], 'Применить стиль текста')
+    return
   }
   if (key.startsWith('linkedText:')) return edit([update(key.slice(11), { text: value })], 'Текст экземпляра')
   if (key.startsWith('override:')) {
@@ -1443,9 +1655,30 @@ stage.addEventListener('pointerdown', (e) => {
     stage.style.cursor = 'grabbing'
     return
   }
-  if (animationOpen && (animationTime > 0 || animationPlaying)) {
-    const target = hit(e.target, cmdKey(e))
-    if (target) select([target])
+  const handle = e.target.dataset.handle
+  const hitLayer = tool === 'select' && !handle ? hit(e.target, cmdKey(e)) : ''
+  const keying =
+    animationOpen &&
+    (animationTime > 0 ||
+      animationPlaying ||
+      (handle ? chosen().some((layer) => timelineKey(layer)) : timelineKey(obj(hitLayer))))
+  if (keying) {
+    if (animationPlaying || tool !== 'select') return
+    if (!handle) {
+      if (!hitLayer) return select([])
+      if (e.shiftKey && sel.includes(hitLayer)) return select(sel.filter((id) => id !== hitLayer))
+      if (!sel.includes(hitLayer)) select(e.shiftKey ? [...sel, hitLayer] : [hitLayer])
+    }
+    if (!currentAnimationPose() || !sel.length || sel.some((id) => index.get(id)?.locked)) return
+    drag = {
+      ...d,
+      b: selectedBox(),
+      keying: true,
+      time: animationTime,
+      mode: handle === 'rotate' ? 'rotate' : handle ? 'resize' : 'move',
+      handle,
+      start: sel.map((id) => ({ ...poseBox(id), id })),
+    }
     return
   }
   if (e.target.dataset.point) {
@@ -1456,8 +1689,7 @@ stage.addEventListener('pointerdown', (e) => {
     editingPath = ''
     overlay()
   }
-  if (e.target.dataset.handle) {
-    const handle = e.target.dataset.handle
+  if (handle) {
     drag = {
       ...d,
       mode: handle === 'rotate' ? 'rotate' : 'resize',
@@ -1484,7 +1716,7 @@ stage.addEventListener('pointerdown', (e) => {
     drag = { ...d, mode: 'draw', p: tool === 'frame' ? page : boundary(pt), kind: tool }
     return
   }
-  const id = hit(e.target, cmdKey(e))
+  const id = hitLayer
   if (id) {
     if (e.shiftKey && sel.includes(id)) {
       select(sel.filter((i) => i !== id))
@@ -1655,14 +1887,14 @@ stage.addEventListener('pointermove', (e) => {
     if (Math.abs(dx) > Math.abs(dy)) dy = 0
     else dx = 0
   }
-  if (d.mode === 'move' && snap && !cmdKey(e)) [dx, dy, guides] = snapDelta(d, dx, dy)
+  if (d.mode === 'move' && !d.keying && snap && !cmdKey(e)) [dx, dy, guides] = snapDelta(d, dx, dy)
   const b = d.b,
     newB =
       d.mode === 'move'
         ? { ...b, x: b.x + Math.round(dx), y: b.y + Math.round(dy) }
         : reframe(d, pt, e.shiftKey)
   d.props = d.start.map((v) => {
-    const n = obj(v.id),
+    const n = d.keying ? { ...obj(v.id), ...animationPoses[v.id] } : obj(v.id),
       sx = newB.w / b.w,
       sy = newB.h / b.h
     const props = {
@@ -1727,6 +1959,11 @@ function finishDrag(e) {
       )
     return select([...d.initial, ...match.map((i) => i.n.id)])
   }
+  if (d.keying) {
+    if (d.time !== animationTime || !currentAnimationPose()) return sampleCanvas()
+    const ops = d.mode === 'rotate' ? [update(sel[0], { rotation: d.angle })] : d.props
+    if (ops) return writePose(ops, 'Поза ключа')
+  }
   if (d.mode === 'rotate') return patch({ rotation: d.angle }, 'Поворот')
   if (d.props) {
     if (d.duplicate)
@@ -1778,7 +2015,7 @@ stage.addEventListener('pointerleave', () => {
   if (!drag) overlay()
 })
 stage.addEventListener('dblclick', (e) => {
-  if (e.target.closest('button')) return
+  if (e.target.closest('button') || (animationOpen && (animationTime > 0 || animationPlaying))) return
   if (tool === 'pen') return finishPath()
   const id = hit(document.elementFromPoint(e.clientX, e.clientY) || e.target, true)
   if (!id) return
@@ -2215,18 +2452,21 @@ document.addEventListener('keydown', (e) => {
   if (k === 'enter' && pen.length) return finishPath()
   if (k.startsWith('arrow') && sel.length) {
     e.preventDefault()
-    let step = e.shiftKey ? 10 : 1
-    edit(
-      chosen()
-        .filter((n) => !n.locked)
-        .map((n) =>
-          update(n.id, {
-            x: n.x + ({ arrowright: 1, arrowleft: -1 }[k] || 0) * step,
-            y: n.y + ({ arrowdown: 1, arrowup: -1 }[k] || 0) * step,
-          }),
-        ),
-      'Сдвиг',
-    )
+    if (animationPlaying) return
+    const step = e.shiftKey ? 10 : 1
+    const keying = animationOpen && (animationTime > 0 || chosen().some((layer) => timelineKey(layer)))
+    if (keying && !currentAnimationPose()) return
+    const ops = chosen()
+      .filter((n) => !index.get(n.id)?.locked)
+      .map((layer) => {
+        const n = keying ? { ...layer, ...animationPoses[layer.id] } : layer
+        return update(n.id, {
+          x: n.x + ({ arrowright: 1, arrowleft: -1 }[k] || 0) * step,
+          y: n.y + ({ arrowdown: 1, arrowup: -1 }[k] || 0) * step,
+        })
+      })
+    if (keying) return writePose(ops, 'Сдвинуть позу')
+    edit(ops, 'Сдвиг')
   }
 })
 document.addEventListener('keyup', (e) => {
@@ -2367,6 +2607,7 @@ function context(el) {
     n.children && ['ungroup', 'ungroup', 'Разгруппировать', '⇧⌘G'],
     ['autolayout', 'columns-3', 'Авторазметка', '⇧A'],
     ['component', 'component', 'Создать компонент', '⌥⌘K'],
+    canMakeVariants() && ['variants', 'component', 'Создать набор вариантов'],
     n.type === 'component' && ['instance:' + n.id, 'diamond', 'Вставить экземпляр'],
     n.type === 'instance' && ['detach', 'diamond', 'Отсоединить'],
     '-',
@@ -2436,41 +2677,59 @@ const mcpClients = {
   vscode: 'VS Code',
   stdio: 'Другой клиент',
 }
-let mcpClient = 'codex'
+let mcpClient = 'codex',
+  mcpProject = ''
 function mcpDialog() {
+  const projects = [{ id: doc.id, name: doc.name }, ...lib.files.filter((file) => file.id !== doc.id)]
   dialog(
     'Подключение MCP',
-    `<p>Клиент сможет читать и изменять проекты в локальной базе Forma.</p>
-    <div class="stack mcp-setup">
+    `<div class="stack mcp-setup">
       <label>Клиент <select id="mcpClient">${Object.entries(mcpClients)
         .map(([id, name]) => `<option value="${id}">${name}</option>`)
         .join('')}</select></label>
+      <label>Доступ <select id="mcpScope"><option value="">Все проекты</option>${projects
+        .map(({ id, name }) => `<option value="${esc(id)}">${esc(name)}</option>`)
+        .join('')}</select></label>
+      <p>Подключение даёт клиенту доступ к чтению и изменению выбранных проектов.</p>
       <p id="mcpInstruction"></p>
       <pre id="mcpConfig" tabindex="0"></pre>
+      <p id="mcpStatus" role="status" hidden></p>
     </div>
-    <div class="actions">${btn('copyconfig:mcpConfig', 'copy', 'Скопировать', 'primary', 'Скопировать')}</div>`,
+    <div class="actions"><button id="mcpCheck" type="button" class="soft">Проверить сервер</button>${btn('copyconfig:mcpConfig', 'copy', 'Скопировать', 'primary', 'Скопировать')}</div>`,
     true,
   )
-  const client = $('#mcpClient')
+  const client = $('#mcpClient'),
+    scope = $('#mcpScope'),
+    status = $('#mcpStatus'),
+    checkServer = $('#mcpCheck')
   client.value = mcpClient
+  scope.value = projects.some(({ id }) => id === mcpProject) ? mcpProject : ''
+  let checkId = 0
   const showSetup = () => {
     mcpClient = client.value
+    mcpProject = scope.value
+    status.hidden = true
+    checkServer.disabled = false
+    checkId++
     const command = cfg.path,
-      args = ['--mcp']
-    const quoted =
+      args = mcpProject ? ['--mcp', '--file', mcpProject] : ['--mcp']
+    const quote = (value) =>
       cfg.platform === 'windows'
-        ? "'" + command.replaceAll("'", "''") + "'"
-        : "'" + command.replaceAll("'", "'\\''") + "'"
+        ? "'" + value.replaceAll("'", "''") + "'"
+        : "'" + value.replaceAll("'", "'\\''") + "'"
+    const invocation = [quote(command), ...args.map((arg) => (arg.startsWith('--') ? arg : quote(arg)))].join(
+      ' ',
+    )
     const settings = { mcpServers: { forma: { command, args } } }
     let instruction, config
     switch (mcpClient) {
       case 'codex':
         instruction = 'Выполните команду в терминале и откройте новую сессию Codex.'
-        config = `codex mcp add forma -- ${quoted} --mcp`
+        config = `codex mcp add forma -- ${invocation}`
         break
       case 'opencode':
-        instruction = 'Добавьте команду через OpenCode 2 или выберите «OpenCode 1» для JSON старого формата.'
-        config = `opencode mcp add forma --global -- ${quoted} --mcp`
+        instruction = 'Выполните команду в OpenCode 2. Для старого формата выберите «OpenCode 1».'
+        config = `opencode mcp add forma --global -- ${invocation}`
         break
       case 'opencode1':
         instruction = 'Добавьте запись в mcp в настройках OpenCode (opencode.json или opencode.jsonc).'
@@ -2478,7 +2737,7 @@ function mcpDialog() {
         break
       case 'claude':
         instruction = 'Выполните команду в терминале. Forma появится в /mcp в новой сессии Claude Code.'
-        config = `claude mcp add --transport stdio --scope user forma -- ${quoted} --mcp`
+        config = `claude mcp add --transport stdio --scope user forma -- ${invocation}`
         break
       case 'cursor':
         instruction = 'Добавьте запись в mcpServers в настройках Cursor (mcp.json).'
@@ -2496,6 +2755,22 @@ function mcpDialog() {
     $('#mcpConfig').textContent = typeof config === 'string' ? config : JSON.stringify(config, null, 2)
   }
   client.addEventListener('change', showSetup)
+  scope.addEventListener('change', showSetup)
+  checkServer.addEventListener('click', async () => {
+    const current = ++checkId
+    checkServer.disabled = true
+    status.hidden = false
+    status.textContent = 'Проверяем запуск и инструменты MCP…'
+    try {
+      const result = await rpc('mcp_check', scope.value ? { file: scope.value } : {})
+      if (current === checkId)
+        status.textContent = `Forma ${result.version} отвечает по stdio. Инструментов: ${result.tools}. Проектов: ${result.projects}.`
+    } catch (error) {
+      if (current === checkId) status.textContent = error.message
+    } finally {
+      if (current === checkId) checkServer.disabled = false
+    }
+  })
   showSetup()
 }
 async function clipboard(str) {
@@ -2798,6 +3073,18 @@ async function commands(a, k, el) {
             'Компонент',
             'created',
           )
+    case 'componentLibraries':
+      return componentLibraryDialog().catch((error) => toast(error.message))
+    case 'variants': {
+      if (!canMakeVariants()) return toast('Выберите два главных компонента или больше')
+      const nodes = chosen(),
+        ids = nodes.map((layer) => layer.id)
+      return ask(
+        'Название набора вариантов',
+        nodes.find((layer) => layer.variantFamily)?.variantFamily || nodes[0].name,
+        (name) => edit([{ op: 'variants', ids, name }], 'Создать набор вариантов'),
+      )
+    }
     case 'reflow':
       return patch({ figLayout: null }, 'Пересчёт авторазметки')
     case 'resetInstance':
@@ -2867,6 +3154,50 @@ async function commands(a, k, el) {
         ...Object.keys(doc.colors).map((key) => ['applycolor:' + key, 'droplet', key]),
         ['newcolor', 'plus', 'Новый цвет файла'],
       ])
+    case 'textStyles':
+      return menu(el, [
+        ['newTextStyle', 'plus', 'Создать стиль из слоя'],
+        ...Object.entries(doc.textStyles || {}).map(([id, style]) => [
+          'saveTextStyle:' + id,
+          'rotate-cw',
+          'Обновить «' + style.name + '» из слоя',
+        ]),
+        ...(n.textStyle && doc.textStyles?.[n.textStyle]
+          ? [
+              [
+                'removeTextStyle:' + n.textStyle,
+                'trash',
+                'Удалить стиль «' + doc.textStyles[n.textStyle].name + '»',
+              ],
+            ]
+          : []),
+      ])
+    case 'newTextStyle': {
+      if (n?.type !== 'text' || index.get(n.id)?.locked) return
+      const id = uid(),
+        source = n.id
+      return ask('Название стиля текста', n.name, (name) =>
+        edit(
+          [
+            { op: 'text_style', mode: 'save', id, name, source },
+            { op: 'text_style', mode: 'apply', id, ids: [source] },
+          ],
+          'Создать стиль текста',
+        ),
+      )
+    }
+    case 'saveTextStyle': {
+      const style = doc.textStyles?.[k]
+      if (!style || n?.type !== 'text') return
+      return edit(
+        [{ op: 'text_style', mode: 'save', id: k, name: style.name, source: n.id }],
+        'Обновить стиль текста',
+      )
+    }
+    case 'removeTextStyle':
+      if (doc.textStyles?.[k])
+        return edit([{ op: 'text_style', mode: 'remove', id: k }], 'Удалить стиль текста')
+      return
     case 'newcolor':
       return ask('Цвет файла', 'Цвет ' + (Object.keys(doc.colors).length + 1), (name) =>
         edit(

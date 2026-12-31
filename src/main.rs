@@ -4,6 +4,7 @@
 )]
 mod animation;
 mod backup;
+mod component_library;
 mod components;
 #[cfg(feature = "desktop")]
 mod desktop;
@@ -14,31 +15,62 @@ mod model;
 mod render;
 mod storage;
 mod svg_import;
+mod text_styles;
 use anyhow::{Context, Result, bail, ensure};
 use model::*;
 use serde_json::{Value as V, json};
 use std::io::{BufRead, Write};
-use storage::{Store, selected};
+use storage::{SceneRevision, Store, selected};
 
+fn editor_response(
+    db: &mut Store,
+    q: &V,
+    mut state: V,
+    scene: render::EditorScene,
+    created: Vec<String>,
+) -> V {
+    let file = id(&state["doc"]);
+    let page = s(&state, "page");
+    let rev = state["rev"].as_i64().unwrap_or_default();
+    let changes = db.1.as_ref().and_then(|before| {
+        (before.file == file && before.page == page && q["sceneBase"].as_i64() == Some(before.rev))
+            .then(|| scene.changes_from(&before.scene))
+            .flatten()
+    });
+    if yes(q, "trackScene") {
+        let stamp = SceneRevision {
+            file: file.into(),
+            page: page.into(),
+            rev,
+            scene,
+        };
+        if let Some(changes) = changes {
+            state["sceneChanges"] = changes;
+        } else {
+            state["scene"] = json!(stamp.scene.markup);
+        }
+        db.1 = Some(stamp);
+    } else {
+        state["scene"] = V::String(scene.markup);
+        db.1 = None;
+    }
+    state["created"] = json!(created);
+    state
+}
 fn request(db: &mut Store, q: &V) -> Result<V> {
-    let mut created = Vec::new();
     let mut key = db.key(q)?;
     match s(q, "action") {
         "config" => {
-            let mut path = std::env::current_exe()?;
-            if cfg!(target_os = "linux")
-                && let Some(appimage) = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from)
-                && appimage.is_absolute()
-                && appimage.is_file()
-            {
-                path = appimage;
-            }
+            let path = mcp::executable()?;
             return Ok(json!({
                 "path":path, "db":db.0.path(), "platform":std::env::consts::OS,
                 "mp4":animation::ffmpeg().is_some()
             }));
         }
         "files" => return db.files(),
+        "mcp_check" => return mcp::check(q["file"].as_str()),
+        "library_components" => return Ok(component_library::catalog(&db.state(&key)?["doc"])),
+        "copy_library_component" => return component_library::copy(&db.state(&key)?["doc"], id(q)),
         "sample" => {
             let st = db.state(&key)?;
             let d = &st["doc"];
@@ -147,7 +179,11 @@ fn request(db: &mut Store, q: &V) -> Result<V> {
             return geometry::points(named(&db.state(&key)?["doc"], id(q)).context("Нет контура")?);
         }
         "history" => return db.history(&key),
-        "edit" | "undo" | "redo" | "restore" => (key, created) = db.change(q, "")?,
+        "edit" | "undo" | "redo" | "restore" => {
+            let change = db.change(q, "", true)?;
+            let (state, scene) = change.editor.context("Нет состояния редактора")?;
+            return Ok(editor_response(db, q, state, scene, change.created));
+        }
         "load" => {}
         "code" | "export" | "preview" => {
             let st = db.state(&key)?;
@@ -213,12 +249,10 @@ fn request(db: &mut Store, q: &V) -> Result<V> {
     } else {
         &[]
     };
-    let mut state = db.editor_state(&key, known)?;
+    let state = db.editor_state(&key, known)?;
     let p = selected(&state["doc"], s(&state, "page"));
-    let svg = render::scene(&state["doc"], p, true)?;
-    state["scene"] = V::String(svg);
-    state["created"] = json!(created);
-    Ok(state)
+    let scene = render::editor_scene(&state["doc"], p)?;
+    Ok(editor_response(db, q, state, scene, Vec::new()))
 }
 fn run() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
@@ -228,7 +262,7 @@ fn run() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "Forma {}\n\nforma              Open the desktop editor\nforma --mcp        Start the stdio MCP server\nforma --bridge     Start the JSON test bridge\nforma --dev        Reload UI sources in a live build\nforma --version    Print the version\n\nFORMA_HOME sets the workspace data directory.",
+                "Forma {}\n\nforma              Open the desktop editor\nforma --mcp [--file ID] Start the stdio MCP server\nforma --bridge     Start the JSON test bridge\nforma --dev        Reload UI sources in a live build\nforma --version    Print the version\n\nFORMA_HOME sets the workspace data directory.",
                 env!("CARGO_PKG_VERSION")
             );
             return Ok(());
@@ -237,7 +271,14 @@ fn run() -> Result<()> {
     }
     let mut db = Store::open()?;
     match std::env::args().nth(1).as_deref() {
-        Some("--mcp") => mcp::serve(db),
+        Some("--mcp") => {
+            let args = std::env::args().skip(2).collect::<Vec<_>>();
+            match args.as_slice() {
+                [] => mcp::serve(db, None),
+                [flag, file] if flag == "--file" && !file.is_empty() => mcp::serve(db, Some(file)),
+                _ => bail!("Usage: forma --mcp [--file ID]"),
+            }
+        }
         Some("--bridge") => {
             for line in std::io::stdin().lock().lines() {
                 let req: V = serde_json::from_str(&line?)?;

@@ -24,9 +24,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>studio.forma.design</string>
 <key>CFBundleExecutable</key><string>forma</string>
 <key>CFBundleIconFile</key><string>Forma</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleGetInfoString</key><string>Forma 0.1.0-alpha.2</string>
+<key>CFBundleGetInfoString</key><string>Forma 0.1.0-alpha.3</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

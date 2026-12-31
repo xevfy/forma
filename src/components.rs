@@ -3,7 +3,7 @@
 use crate::model::*;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value as V, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn mark(n: &mut V, k: &str) {
     if !n["localFields"].is_object() {
@@ -60,11 +60,15 @@ fn bind(n: &mut V, master: &V) {
     inherit(&mut resolved);
     resolved["type"] = json!("instance");
     resolved["linked"] = json!(true);
+    for field in ["variantSet", "variantFamily", "variantName"] {
+        take(&mut resolved, field);
+    }
     for (k, value) in n.as_object().unwrap() {
         if identity.contains(&k.as_str()) {
             resolved[k] = value.clone();
         }
     }
+    resolved["master"] = master["id"].clone();
     resolved["w"] = master["w"].clone();
     resolved["h"] = master["h"].clone();
     for k in [
@@ -92,16 +96,11 @@ fn propagate(n: &mut V, changes: &HashMap<String, V>, next: &mut HashMap<String,
     if let Some(delta) = changes.get(s(n, "sourceLayer")) {
         let mut props = json!({});
         for (k, v) in delta.as_object().unwrap() {
-            if n["localFields"][k] == true
+            if (n["localFields"]["master"] == true && delta.get("master").is_some())
+                || n["localFields"][k] == true
                 || matches!(
                     k.as_str(),
-                    "id" | "type"
-                        | "children"
-                        | "figId"
-                        | "sourceLayer"
-                        | "linked"
-                        | "localFields"
-                        | "master"
+                    "id" | "type" | "children" | "figId" | "sourceLayer" | "linked" | "localFields"
                 )
             {
                 continue;
@@ -136,8 +135,138 @@ fn propagate(n: &mut V, changes: &HashMap<String, V>, next: &mut HashMap<String,
     }
     Ok(())
 }
+pub fn variants(doc: &mut V, ids: &[V], name: &str) -> Result<()> {
+    let ids = ids
+        .iter()
+        .map(|value| value.as_str().context("Нужен ID компонента"))
+        .collect::<Result<Vec<_>>>()?;
+    let unique = ids.iter().copied().collect::<HashSet<_>>();
+    ensure!(
+        ids.len() >= 2 && unique.len() == ids.len(),
+        "Выберите два разных компонента или больше"
+    );
+    let family = name.trim();
+    ensure!(
+        !family.is_empty() && family.chars().count() <= 100,
+        "Введите имя набора вариантов"
+    );
+    let mut existing = HashSet::new();
+    for key in &ids {
+        let n = named(doc, key).context("Компонент не найден")?;
+        ensure!(
+            ty(n) == "component" && n.get("sourceLayer").is_none(),
+            "Варианты можно создать из главных компонентов"
+        );
+        if !s(n, "variantSet").is_empty() {
+            existing.insert(s(n, "variantSet").to_owned());
+        }
+    }
+    ensure!(
+        existing.len() <= 1,
+        "Эти компоненты входят в разные наборы вариантов"
+    );
+    let set = existing.into_iter().next().unwrap_or_else(uid);
+    fn assign(n: &mut V, ids: &HashSet<&str>, set: &str, family: &str) {
+        if ty(n) == "component"
+            && n.get("sourceLayer").is_none()
+            && (ids.contains(id(n)) || s(n, "variantSet") == set)
+        {
+            n["variantSet"] = json!(set);
+            n["variantFamily"] = json!(family);
+        }
+        if let Some(children) = n.get_mut("children").and_then(V::as_array_mut) {
+            for child in children {
+                assign(child, ids, set, family);
+            }
+        }
+    }
+    assign(doc, &unique, &set, family);
+    Ok(())
+}
+
+fn carry_local_fields(next: &mut V, previous: &V) -> Result<()> {
+    if let Some(fields) = previous["localFields"].as_object() {
+        let local = fields
+            .iter()
+            .filter(|(field, active)| {
+                active.as_bool() == Some(true)
+                    && !matches!(
+                        field.as_str(),
+                        "id" | "type"
+                            | "children"
+                            | "master"
+                            | "sourceLayer"
+                            | "linked"
+                            | "localFields"
+                    )
+            })
+            .map(|(field, _)| (field.clone(), previous[field].clone()))
+            .collect::<serde_json::Map<String, V>>();
+        let names = local.keys().cloned().collect::<Vec<_>>();
+        merge(next, &V::Object(local))?;
+        for field in names {
+            mark(next, &field);
+        }
+    }
+    let old = kids(previous);
+    let mut unique = HashMap::new();
+    for child in old {
+        unique
+            .entry((ty(child), s(child, "name")))
+            .and_modify(|candidate| *candidate = None)
+            .or_insert(Some(child));
+    }
+    let mut counts = HashMap::new();
+    for child in kids(next) {
+        *counts
+            .entry((ty(child).to_owned(), s(child, "name").to_owned()))
+            .or_insert(0) += 1;
+    }
+    if let Some(children) = next.get_mut("children").and_then(V::as_array_mut) {
+        for child in children {
+            let key = (ty(child).to_owned(), s(child, "name").to_owned());
+            if counts.get(&key) == Some(&1)
+                && let Some(old) = unique
+                    .get(&(key.0.as_str(), key.1.as_str()))
+                    .copied()
+                    .flatten()
+            {
+                child["id"] = old["id"].clone();
+                carry_local_fields(child, old)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn variant_deltas(next: &V, previous: &V, changes: &mut HashMap<String, V>) {
+    let mut fields = serde_json::Map::new();
+    for field in next
+        .as_object()
+        .unwrap()
+        .keys()
+        .chain(previous.as_object().unwrap().keys())
+    {
+        if field != "children" && next[field] != previous[field] {
+            fields.insert(field.clone(), next[field].clone());
+        }
+    }
+    if !fields.is_empty() {
+        changes.insert(id(next).into(), V::Object(fields));
+    }
+    let old = kids(previous)
+        .iter()
+        .map(|child| (id(child), child))
+        .collect::<HashMap<_, _>>();
+    for child in kids(next) {
+        if let Some(previous) = old.get(id(child)) {
+            variant_deltas(child, previous, changes);
+        }
+    }
+}
 pub fn update(doc: &mut V, key: &str, vals: &V) -> Result<()> {
     let mut props = vals.clone();
+    let mut changes = HashMap::new();
     if yes(target(doc, key)?, "linked")
         && let Some(master) = props["master"].as_str()
     {
@@ -149,7 +278,14 @@ pub fn update(doc: &mut V, key: &str, vals: &V) -> Result<()> {
             named(&template, key).is_none(),
             "Циклическая связь компонентов"
         );
-        bind(target(doc, key)?, &template);
+        let n = target(doc, key)?;
+        if s(n, "master") != master {
+            let previous = n.clone();
+            bind(n, &template);
+            carry_local_fields(n, &previous)?;
+            mark(n, "master");
+            variant_deltas(n, &previous, &mut changes);
+        }
         take(&mut props, "master");
     }
     let n = target(doc, key)?;
@@ -159,7 +295,14 @@ pub fn update(doc: &mut V, key: &str, vals: &V) -> Result<()> {
         }
     }
     merge(n, &props)?;
-    let mut changes = HashMap::from([(key.to_owned(), props)]);
+    if let Some(delta) = changes.get_mut(key) {
+        delta
+            .as_object_mut()
+            .unwrap()
+            .extend(props.as_object().unwrap().clone());
+    } else {
+        changes.insert(key.to_owned(), props);
+    }
     for _ in 0..48 {
         let mut next = HashMap::new();
         propagate(doc, &changes, &mut next)?;

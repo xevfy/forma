@@ -1,7 +1,7 @@
 use crate::{geometry, model::*};
 use anyhow::{Context, Result, ensure};
 use resvg::{tiny_skia, usvg};
-use serde_json::Value as V;
+use serde_json::{Value as V, json};
 use std::fmt::Write;
 
 fn esc(t: &str) -> String {
@@ -198,6 +198,32 @@ fn rot(n: &V) -> String {
     }
     result
 }
+pub struct EditorScene {
+    pub markup: String,
+    roots: Vec<(String, std::ops::Range<usize>)>,
+}
+impl EditorScene {
+    pub fn changes_from(&self, before: &Self) -> Option<V> {
+        if self.roots.len() != before.roots.len() {
+            return None;
+        }
+        let mut changes = Vec::new();
+        let mut changed_bytes = 0;
+        for (index, ((id, range), (old_id, old_range))) in
+            self.roots.iter().zip(&before.roots).enumerate()
+        {
+            if id != old_id {
+                return None;
+            }
+            let markup = &self.markup[range.clone()];
+            if markup != &before.markup[old_range.clone()] {
+                changed_bytes += markup.len();
+                changes.push(json!([index, id, markup]));
+            }
+        }
+        (changed_bytes < self.markup.len().max(1)).then_some(V::Array(changes))
+    }
+}
 struct Paint<'a> {
     image_sizes: std::collections::HashMap<String, (f64, f64)>,
     doc: &'a V,
@@ -205,6 +231,7 @@ struct Paint<'a> {
     serial: usize,
     replayed: usize,
     editor: bool,
+    roots: Option<Vec<(String, std::ops::Range<usize>)>>,
 }
 impl Paint<'_> {
     // Keep references local to the current stacking context. Re-use previously
@@ -254,7 +281,13 @@ impl Paint<'_> {
                     behind.push(id.clone());
                 }
             }
+            let start_byte = self.buf.len();
             self.node(c, false, depth, virtual_node, &behind)?;
+            if depth == 0
+                && let Some(roots) = &mut self.roots
+            {
+                roots.push((id(c).into(), start_byte..self.buf.len()));
+            }
             if with_blur {
                 let [x, y, w, h] = rect;
                 let sh = &c["shadow"];
@@ -684,6 +717,12 @@ impl Paint<'_> {
     }
 }
 pub fn scene(doc: &V, node: &V, editor: bool) -> Result<String> {
+    Ok(render_scene(doc, node, editor, false)?.markup)
+}
+pub fn editor_scene(doc: &V, page: &V) -> Result<EditorScene> {
+    render_scene(doc, page, true, true)
+}
+fn render_scene(doc: &V, node: &V, editor: bool, track_roots: bool) -> Result<EditorScene> {
     let mut paint = Paint {
         image_sizes: Default::default(),
         doc,
@@ -691,21 +730,28 @@ pub fn scene(doc: &V, node: &V, editor: bool) -> Result<String> {
         editor,
         serial: 0,
         replayed: 0,
+        roots: track_roots.then(Vec::new),
     };
     let [x, y, w, h] = if ty(node) == "page" {
         paint.siblings(kids(node), false, 0, false, None)?;
-        bounds(kids(node))
+        if editor { [0.; 4] } else { bounds(kids(node)) }
     } else {
         paint.node(node, true, 0, false, &[])?;
         [0., 0., num(node, "w"), num(node, "h")]
     };
     if editor {
-        return Ok(paint.buf);
+        return Ok(EditorScene {
+            markup: paint.buf,
+            roots: paint.roots.unwrap_or_default(),
+        });
     }
-    Ok(format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{}</svg>"#,
-        paint.buf
-    ))
+    Ok(EditorScene {
+        markup: format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}">{}</svg>"#,
+            paint.buf
+        ),
+        roots: Vec::new(),
+    })
 }
 pub fn parse_svg(svg: &str) -> Result<usvg::Tree> {
     static FONTS: std::sync::LazyLock<usvg::FontdbResolver> =
@@ -830,7 +876,7 @@ pub fn css(d: &V, n: &V) -> String {
         ("maxH", "max-height"),
     ] {
         if let Some(v) = n[field].as_f64() {
-            out += &format!("{property}: {v}px;\\n")
+            out += &format!("{property}: {v}px;\n")
         }
     }
     let [l, t, r, b] = crate::layout::padding(n);
@@ -851,20 +897,20 @@ pub fn css(d: &V, n: &V) -> String {
             (gap, line)
         };
         out += &format!(
-            "display: flex;\\nflex-direction: {};\\nrow-gap: {row_gap}px;\\ncolumn-gap: {col_gap}px;\\npadding: {t}px {r}px {b}px {l}px;\\nalign-items: {};\\njustify-content: {};\\n",
+            "display: flex;\nflex-direction: {};\nrow-gap: {row_gap}px;\ncolumn-gap: {col_gap}px;\npadding: {t}px {r}px {b}px {l}px;\nalign-items: {};\njustify-content: {};\n",
             s(n, "layout"),
             pos(s(n, "align")),
             pos(s(n, "justify"))
         );
         if yes(n, "layoutWrap") {
             out += &format!(
-                "flex-wrap: wrap;\\nalign-content: {};\\n",
+                "flex-wrap: wrap;\nalign-content: {};\n",
                 pos(s(n, "alignContent"))
             )
         }
     } else if n["layout"] == "grid" {
         out += &format!(
-            "display: grid;\\ngrid-template-columns: repeat({}, 1fr);\\ngrid-template-rows: repeat({}, 1fr);\\ngap: {}px {}px;\\npadding: {t}px {r}px {b}px {l}px;\\n",
+            "display: grid;\ngrid-template-columns: repeat({}, 1fr);\ngrid-template-rows: repeat({}, 1fr);\ngap: {}px {}px;\npadding: {t}px {r}px {b}px {l}px;\n",
             num(n, "gridColumns").max(1.),
             num(n, "gridRows").max(1.),
             num(n, "gridRowGap"),
@@ -873,11 +919,116 @@ pub fn css(d: &V, n: &V) -> String {
     }
     out
 }
+fn html_flow_style(style: &mut String, n: &V, parent: Option<&V>) -> Result<()> {
+    let layout = parent.map(|node| s(node, "layout"));
+    let fixed = yes(n, "absolute");
+    if parent.is_none() {
+        let w = num(n, "w").max(1.);
+        let maximum = f(n, "maxW", w);
+        let [left, _, right, _] = crate::layout::padding(n);
+        write!(
+            style,
+            "width:100%;max-width:{maximum}px;margin-inline:auto;padding-left:min({left}px,{}%);padding-right:min({right}px,{}%);",
+            left * 100. / w,
+            right * 100. / w,
+        )?;
+    }
+    if let Some(minimum) = n["minW"].as_f64() {
+        write!(style, "min-width:min(100%,{minimum}px);")?;
+    }
+    if yes(n, "hugH") && matches!(s(n, "layout"), "row" | "column" | "grid") {
+        style.push_str("height:auto;");
+    }
+    if yes(n, "hugW") && !yes(n, "fillW") && matches!(s(n, "layout"), "row" | "column" | "grid") {
+        style.push_str("width:fit-content;max-width:100%;");
+    }
+    if ty(n) == "text" {
+        if matches!(s(n, "textResize"), "HEIGHT" | "WIDTH_AND_HEIGHT") {
+            style.push_str("height:auto;");
+        }
+        if yes(n, "wrap") {
+            style.push_str("overflow-wrap:anywhere;");
+        }
+    }
+    if fixed {
+        return Ok(());
+    }
+    match layout {
+        Some("row") => {
+            if yes(n, "fillW") && parent.is_some_and(|p| !yes(p, "hugW")) {
+                write!(
+                    style,
+                    "width:auto;flex:{} 1 0px;",
+                    f(n, "grow", 1.).max(0.01)
+                )?;
+                if !n["minW"].is_number() {
+                    style.push_str("min-width:0;");
+                }
+            }
+            if yes(n, "fillH") {
+                style.push_str("height:auto;align-self:stretch;");
+            }
+        }
+        Some("column") => {
+            if yes(n, "fillH") && parent.is_some_and(|p| !yes(p, "hugH")) {
+                write!(
+                    style,
+                    "height:auto;flex:{} 1 0px;",
+                    f(n, "grow", 1.).max(0.01)
+                )?;
+            }
+            if yes(n, "fillW") {
+                style.push_str("width:auto;align-self:stretch;");
+            }
+        }
+        Some("grid") => {
+            if yes(n, "fillW") {
+                style.push_str("width:auto;justify-self:stretch;");
+            }
+            if yes(n, "fillH") {
+                style.push_str("height:auto;align-self:stretch;");
+            }
+            for (field, span, property) in [
+                ("gridColumn", "colSpan", "grid-column"),
+                ("gridRow", "rowSpan", "grid-row"),
+            ] {
+                let span = n[span].as_u64().unwrap_or(1).max(1);
+                if let Some(i) = n[field].as_u64() {
+                    write!(style, "{property}:{} / span {span};", i.saturating_add(1))?;
+                } else if span > 1 {
+                    write!(style, "{property}:span {span};")?;
+                }
+            }
+        }
+        _ => {}
+    }
+    let alignment = match s(n, "alignSelf") {
+        "start" => "flex-start",
+        "center" => "center",
+        "end" => "flex-end",
+        "stretch" => "stretch",
+        "baseline" => "baseline",
+        _ => "",
+    };
+    if !alignment.is_empty() && matches!(layout, Some("row" | "column")) {
+        write!(style, "align-self:{alignment};")?;
+    }
+    Ok(())
+}
+
 pub fn html(d: &V, n: &V) -> Result<String> {
-    fn write_node(out: &mut String, d: &V, n: &V, flow: bool) -> Result<()> {
+    fn write_node(
+        out: &mut String,
+        d: &V,
+        n: &V,
+        parent: Option<&V>,
+        responsive: bool,
+        found_filter: &mut bool,
+    ) -> Result<()> {
         if yes(n, "hidden") {
             return Ok(());
         }
+        let flow = parent.is_none_or(|p| matches!(s(p, "layout"), "row" | "column" | "grid"));
         let mut style = if flow && !yes(n, "absolute") {
             "position:relative;flex-shrink:0;".to_string()
         } else {
@@ -887,52 +1038,112 @@ pub fn html(d: &V, n: &V) -> Result<String> {
                 num(n, "y")
             )
         };
-        let vector = yes(n, "mask")
-            || (ty(n) == "instance" && !yes(n, "linked"))
-            || matches!(
-                ty(n),
-                "path" | "star" | "polygon" | "line" | "arrow" | "image"
-            );
-        if !vector {
-            style += &css(d, n)
+        let raster_source = if responsive && ty(n) == "image" {
+            let src = s(n, "src");
+            let data = src
+                .strip_prefix("asset:")
+                .map_or(src, |key| s(&d["images"], key));
+            data.starts_with("data:image/").then_some(data)
         } else {
-            style += &format!(
-                "width:{}px;height:{}px;transform:rotate({}deg)",
+            None
+        };
+        let vector = raster_source.is_none()
+            && (yes(n, "mask")
+                || (ty(n) == "instance" && !yes(n, "linked"))
+                || matches!(
+                    ty(n),
+                    "path" | "star" | "polygon" | "line" | "arrow" | "image"
+                ));
+        if !vector {
+            style += &css(d, n);
+        } else {
+            write!(
+                style,
+                "width:{}px;height:{}px;transform:rotate({}deg);",
                 num(n, "w"),
                 num(n, "h"),
                 num(n, "rotation")
-            )
+            )?;
         }
+        if responsive {
+            html_flow_style(&mut style, n, parent)?;
+        }
+        if raster_source.is_some() {
+            style.push_str("overflow:hidden;");
+        }
+        let filter = &n["exportFilter"];
+        let target = s(filter, "target");
+        let value = s(filter, "value");
+        let is_filter = !target.is_empty() && !value.is_empty();
+        let tag = if is_filter {
+            *found_filter = true;
+            "button"
+        } else {
+            match s(n, "exportTag") {
+                tag @ ("main" | "header" | "footer" | "section" | "article" | "nav" | "h1"
+                | "h2" | "h3" | "p" | "span") => tag,
+                _ => "div",
+            }
+        };
         write!(
             out,
-            "<div data-layer=\"{}\" style=\"{}\">",
+            "<{tag} id=\"forma-{}\" data-layer=\"{}\" style=\"{}\"",
+            esc(id(n)),
             esc(s(n, "name")),
             esc(&style.replace('\n', ""))
         )?;
-        if vector {
+        if is_filter {
+            write!(
+                out,
+                " type=\"button\" data-forma-filter=\"{}\" aria-controls=\"forma-{}\" aria-pressed=\"{}\"",
+                esc(value),
+                esc(target),
+                value == "all"
+            )?;
+        }
+        if let Some(category) = n["exportCategory"].as_str() {
+            write!(out, " data-forma-category=\"{}\"", esc(category))?;
+        }
+        if let Some(label) = n["exportLabel"].as_str() {
+            write!(out, " aria-label=\"{}\"", esc(label))?;
+        }
+        out.push('>');
+        if let Some(src) = raster_source {
+            let fit = match s(n, "fit") {
+                "contain" => "contain",
+                "stretch" => "fill",
+                _ => "cover",
+            };
+            write!(
+                out,
+                "<img src=\"{}\" alt=\"{}\" style=\"display:block;width:100%;height:100%;object-fit:{fit}\">",
+                esc(src),
+                esc(s(n, "name"))
+            )?;
+        } else if vector {
             let prefix = format!("node-{}-", id(n));
             out.push_str(
                 &scene(d, n, false)?
                     .replace("id=\"", &format!("id=\"{prefix}"))
-                    .replace("url(#", &format!("url(#{prefix}")),
-            )
-        } else if ty(n) == "text" {
-            out.push_str(&esc(s(n, "text")))
+                    .replace("url(#", &format!("url(#{prefix}"))
+                    .replace("href=\"#", &format!("href=\"#{prefix}")),
+            );
+        } else {
+            if ty(n) == "text" {
+                out.push_str(&esc(s(n, "text")));
+            }
+            for c in kids(n) {
+                write_node(out, d, c, Some(n), responsive, found_filter)?;
+            }
         }
-        for c in kids(n) {
-            write_node(
-                out,
-                d,
-                c,
-                matches!(s(n, "layout"), "row" | "column" | "grid"),
-            )?
-        }
-        out.push_str("</div>\n");
+        writeln!(out, "</{tag}>")?;
         Ok(())
     }
-    let mut out = String::from(
-        "<!doctype html><meta charset=\"utf-8\"><style>body{margin:0}svg{display:block}</style>\n",
+    let mut out = format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><style>body{{margin:0}}svg{{display:block}}:where(h1,h2,h3,p){{margin:0}}[hidden]{{display:none!important}}[data-forma-filter]{{appearance:none;cursor:pointer}}[data-forma-filter][aria-pressed=true]{{outline:2px solid currentColor;outline-offset:-2px}}[data-forma-filter]:focus-visible{{outline:2px solid currentColor;outline-offset:3px}}</style>\n",
+        esc(s(d, "name"))
     );
+    let mut found_filter = false;
     if ty(n) == "page" {
         let [x, y, _, _] = bounds(kids(n));
         write!(
@@ -941,11 +1152,41 @@ pub fn html(d: &V, n: &V) -> Result<String> {
             -x, -y
         )?;
         for c in kids(n) {
-            write_node(&mut out, d, c, false)?
+            write_node(&mut out, d, c, Some(n), false, &mut found_filter)?;
         }
-        out += "</main>"
+        out += "</main>";
     } else {
-        write_node(&mut out, d, n, true)?
+        let responsive = yes(n, "fillW") && matches!(s(n, "layout"), "row" | "column" | "grid");
+        write_node(&mut out, d, n, None, responsive, &mut found_filter)?;
+    }
+    if found_filter {
+        out.push_str(r#"<script>
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-forma-filter]');
+  if (!button) return;
+  const target = button.getAttribute('aria-controls');
+  const list = document.getElementById(target);
+  if (!list) return;
+  const value = button.dataset.formaFilter;
+  const buttons = Array.from(document.querySelectorAll('button[data-forma-filter]'))
+    .filter(other => other.getAttribute('aria-controls') === target);
+  const previous = buttons.find(other => other.getAttribute('aria-pressed') === 'true');
+  if (previous && previous !== button) {
+    for (const property of ['backgroundColor', 'borderColor']) {
+      const active = previous.style[property];
+      const inactive = button.style[property];
+      if (active && inactive) {
+        previous.style[property] = inactive;
+        button.style[property] = active;
+      }
+    }
+  }
+  for (const other of buttons) other.setAttribute('aria-pressed', String(other === button));
+  for (const item of list.children) {
+    if (item.hasAttribute('data-forma-category')) item.hidden = value !== 'all' && item.dataset.formaCategory !== value;
+  }
+});
+</script>"#);
     }
     Ok(out)
 }
@@ -954,6 +1195,33 @@ pub fn html(d: &V, n: &V) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn responsive_html_carries_layout_and_filter_bindings() {
+        let doc = blank("Catalog");
+        let catalog = json!({
+            "id": "catalog", "type": "frame", "exportTag": "main",
+            "w": 1440, "h": 1200, "fillW": true, "hugH": true, "layout": "column", "padX": 72,
+            "children": [
+                {"id":"all","type":"frame","w":60,"h":36,"exportFilter":{"target":"cards","value":"all"}},
+                {"id":"cards","type":"frame","w":1296,"h":640,"layout":"row","layoutWrap":true,
+                    "fillW":true,"hugH":true,"gap":24,"children":[
+                        {"id":"card","type":"instance","linked":true,"w":416,"h":320,
+                            "minW":312,"fillW":true,"exportTag":"article","exportCategory":"art","children":[]}
+                    ]}
+            ]
+        });
+        let output = html(&doc, &catalog).unwrap();
+        for expected in [
+            "width:100%;max-width:1440px;",
+            "padding-left:min(72px,5%);",
+            "flex-wrap: wrap;",
+            "min-width:min(100%,312px);width:auto;flex:1 1 0px;",
+            r#"data-forma-filter="all" aria-controls="forma-cards" aria-pressed="true""#,
+            r#"data-forma-category="art""#,
+        ] {
+            assert!(output.contains(expected), "{expected}");
+        }
+    }
     #[test]
     fn background_blur_blends_only_inside_the_foreground() {
         let doc = blank("Glass");

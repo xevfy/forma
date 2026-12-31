@@ -22,6 +22,9 @@ const easingChoices = [
   ['ease-in-out', 'Плавно'],
   ['step', 'Ступенька'],
 ]
+const keyEasings = [...easingChoices, ['bezier', 'Своя кривая']]
+const defaultCurve = [0.42, 0, 0.58, 1]
+let selectedTimelineKeys = null
 let animationTime = 0,
   animationOpen = false,
   animationPlaying = false,
@@ -30,6 +33,7 @@ let animationTime = 0,
 const timelineZoomLevels = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32]
 let timelineZoom = 0
 let animationPoses = {},
+  animationSample = null,
   animationGeneration = 0,
   sampleBusy = false,
   sampleAgain = false
@@ -38,6 +42,37 @@ let prototypeGeneration = 0
 function animatedSelection() {
   const layer = obj(sel[0])
   return layer && animationOpen ? { ...layer, ...animationPoses[layer.id] } : layer
+}
+function currentAnimationPose() {
+  return (
+    animationOpen &&
+    !animationPlaying &&
+    animationSample?.file === doc.id &&
+    animationSample.page === page.id &&
+    animationSample.rev === state.rev &&
+    animationSample.time === animationTime
+  )
+}
+function poseBox(id) {
+  const entry = index.get(id)
+  if (!entry || !currentAnimationPose()) return box(id)
+  const layer = animationPoses[id] || entry.n
+  let x = layer.x,
+    y = layer.y
+  let ancestor = entry.p
+  while (ancestor && ancestor !== page) {
+    const pose = animationPoses[ancestor.id] || ancestor
+    x += pose.x
+    y += pose.y
+    ancestor = parent(ancestor.id)
+  }
+  return { x, y, w: layer.w, h: layer.h }
+}
+function writePose(ops, label) {
+  return edit(
+    ops.flatMap(({ id, props }) => animationKeyOps([obj(id)], props)),
+    label,
+  )
 }
 function animationDuration(node = page) {
   let duration = node.animationDuration || 1000
@@ -49,6 +84,28 @@ function animationTimeLabel(time) {
 }
 function timelineKey(layer) {
   return layer?.keyframes?.find((key) => key.time === animationTime)
+}
+function timelineSelection() {
+  if (selectedTimelineKeys)
+    return selectedTimelineKeys.filter(({ id, time }) => obj(id)?.keyframes?.some((key) => key.time === time))
+  if (sel.length !== 1) return []
+  const key = timelineKey(obj(sel[0]))
+  return key ? [{ id: sel[0], time: key.time }] : []
+}
+function timelineKeyEdits(transform, keys = timelineSelection()) {
+  const byLayer = new Map()
+  for (const { id, time } of keys) {
+    if (index.get(id)?.locked) continue
+    if (!byLayer.has(id)) byLayer.set(id, new Set())
+    byLayer.get(id).add(time)
+  }
+  return [...byLayer].map(([id, times]) =>
+    update(id, {
+      keyframes: obj(id)
+        .keyframes.flatMap((key) => (times.has(key.time) ? transform(key) : [key]))
+        .sort((a, b) => a.time - b.time),
+    }),
+  )
 }
 function animationTracks() {
   return items.filter(({ n }) => n.keyframes?.length || sel.includes(n.id))
@@ -91,8 +148,10 @@ function timelinePanelMarkup() {
     ${sp}
     ${btn('anim:paste', 'clipboard-paste', 'Вставить ключ · ' + shortcut('⌘V'), 'icon', '', 15, true)}
     <div id="animationKeyEditor" class="timeline-key-editor" hidden>
+      <span id="animationKeyCount" class="timeline-selection" hidden></span>
       <label class="timeline-time"><input id="animationKeyTime" type="number" min="0" step="1" aria-label="Время выбранного ключа"><span>мс</span></label>
-      <select id="animationEasing" aria-label="Сглаживание ключа">${easingChoices.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+      <select id="animationEasing" aria-label="Сглаживание ключа"><option value="" disabled>Разное</option>${keyEasings.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+      ${btn('anim:curve', 'chart-no-axes-column', 'Редактор кривой', 'icon', '', 15)}
       ${btn('anim:copy', 'copy', 'Копировать ключ · ' + shortcut('⌘C'), 'icon', '', 15)}
       ${btn('anim:delete', 'trash', 'Удалить ключ · Delete / Backspace', 'icon', '', 15)}
     </div>
@@ -189,9 +248,18 @@ function mountTimelineTracks(tracks) {
     if (!row) return
     const { animLayer } = row.dataset,
       marker = event.target.closest('[data-anim-key]')
-    if (sel.length !== 1 || sel[0] !== animLayer) select([animLayer])
+    if (sel.length !== 1 || sel[0] !== animLayer) select([animLayer], true, !!marker)
     if (marker) {
-      seekAnimation(Number(marker.dataset.animKey))
+      const time = Number(marker.dataset.animKey)
+      const before = timelineSelection()
+      const same = (entry) => entry.id === animLayer && entry.time === time
+      selectedTimelineKeys = event.shiftKey
+        ? before.some(same)
+          ? before.filter((entry) => !same(entry))
+          : [...before, { id: animLayer, time }]
+        : [{ id: animLayer, time }]
+      const next = selectedTimelineKeys.some(same) ? time : selectedTimelineKeys.at(-1)?.time
+      seekAnimation(next ?? time, true, true)
       focusTimelineKey()
     } else {
       const rail = event.target.closest('.timeline-track')
@@ -206,59 +274,95 @@ function mountTimelineTracks(tracks) {
     const id = marker.closest('[data-anim-layer]').dataset.animLayer
     if (index.get(id)?.locked) return
     const width = marker.parentElement.getBoundingClientRect().width
-    if (width) drag = { id, marker, width, x: event.clientX, original: Number(marker.dataset.animKey) }
+    if (!width) return
+    const original = Number(marker.dataset.animKey)
+    const keys = timelineSelection()
+    const group = keys.some((entry) => entry.id === id && entry.time === original)
+      ? keys
+      : [{ id, time: original }]
+    drag = {
+      id,
+      marker,
+      width,
+      original,
+      x: event.clientX,
+      keys: group
+        .filter((entry) => !index.get(entry.id)?.locked)
+        .map((entry) => ({
+          ...entry,
+          marker: tracks.querySelector(`[data-anim-layer="${entry.id}"] [data-anim-key="${entry.time}"]`),
+        })),
+    }
   })
   tracks.addEventListener('pointermove', (event) => {
-    if (!drag || (drag.time == null && Math.abs(event.clientX - drag.x) < 3)) return
-    if (drag.time == null) {
+    if (!drag || (drag.delta == null && Math.abs(event.clientX - drag.x) < 3)) return
+    if (drag.delta == null) {
       tracks.setPointerCapture(event.pointerId)
       animationPlaying = false
     }
     const step = event.shiftKey ? 100 : 1
-    drag.time = clamp(
-      Math.round((drag.original + ((event.clientX - drag.x) / drag.width) * timelineScale) / step) * step,
-      0,
-      timelineScale,
+    const delta =
+      Math.round((drag.original + ((event.clientX - drag.x) / drag.width) * timelineScale) / step) * step -
+      drag.original
+    drag.delta = clamp(
+      delta,
+      -Math.min(...drag.keys.map((key) => key.time)),
+      timelineScale - Math.max(...drag.keys.map((key) => key.time)),
     )
-    drag.marker.style.left = `${(drag.time / timelineScale) * 100}%`
+    for (const key of drag.keys)
+      if (key.marker) key.marker.style.left = `${((key.time + drag.delta) / timelineScale) * 100}%`
     $('#animationTimeline').style.setProperty('--playhead', drag.marker.style.left)
   })
   function endDrag(event) {
     if (!drag) return
-    const { id, original, time, marker } = drag
+    const { id, original, delta, keys } = drag
     drag = null
-    if (time == null) return
-    marker.style.left = `${(original / timelineScale) * 100}%`
+    if (delta == null) return
+    for (const key of keys) if (key.marker) key.marker.style.left = `${(key.time / timelineScale) * 100}%`
     updateAnimationReadout()
     if (event.type !== 'pointerup') return
     skipClick = true
     setTimeout(() => (skipClick = false), 0)
-    select([id])
-    seekAnimation(original)
-    if (time !== original) moveAnimationKey(time).then(focusTimelineKey)
-    else focusTimelineKey()
+    select([id], true, true)
+    selectedTimelineKeys = keys.map(({ id, time }) => ({ id, time }))
+    seekAnimation(original, true, true)
+    moveTimelineKeys(delta, selectedTimelineKeys).then(focusTimelineKey)
   }
   tracks.addEventListener('pointerup', endDrag)
   tracks.addEventListener('lostpointercapture', endDrag)
   tracks.addEventListener('pointerleave', () => {
-    if (drag?.time == null) drag = null
+    if (drag?.delta == null) drag = null
   })
 }
 function focusTimelineKey() {
   $('.timeline-marker.current')?.focus({ preventScroll: true })
 }
-async function moveAnimationKey(time) {
-  const layer = obj(sel[0]),
-    current = timelineKey(layer)
-  if (!current || sel.length !== 1 || index.get(layer.id)?.locked || time === current.time) return
-  if (layer.keyframes.some((key) => key.time === time)) {
-    $('#animationKeyTime').value = current.time
+async function moveTimelineKeys(delta, keys = timelineSelection()) {
+  if (!delta || !keys.length) return
+  const ops = timelineKeyEdits((key) => [{ ...key, time: key.time + delta }], keys)
+  if (
+    ops.some(({ props }) =>
+      props.keyframes.some((key, index, list) => index > 0 && key.time === list[index - 1].time),
+    )
+  ) {
+    $('#animationKeyTime').value = animationTime
     return toast('В этой позиции уже есть ключ')
   }
-  const keyframes = layer.keyframes
-    .map((key) => (key === current ? { ...key, time } : key))
-    .sort((a, b) => a.time - b.time)
-  if (await edit([update(layer.id, { keyframes })], 'Переместить ключ')) seekAnimation(time)
+  if (await edit(ops, 'Переместить ключи')) {
+    selectedTimelineKeys = keys.map(({ id, time }) => ({ id, time: time + delta }))
+    seekAnimation(animationTime + delta, true, true)
+  }
+}
+function changeTimelineEasing(easing, curve) {
+  return edit(
+    timelineKeyEdits((key) => {
+      const next = { ...key, easing }
+      if (easing === 'bezier') next.curve = curve || key.curve || defaultCurve
+      else delete next.curve
+      return [next]
+    }),
+    'Сглаживание ключей',
+  )
 }
 function mountAnimationPanel(panel) {
   panel.innerHTML = timelinePanelMarkup()
@@ -314,17 +418,17 @@ function mountAnimationPanel(panel) {
     if (!(await edit([update(page.id, { animationDuration: value })], 'Длительность анимации')))
       event.target.value = animationDuration()
   })
-  $('#animationKeyTime').addEventListener('change', (event) =>
-    moveAnimationKey(clamp(Math.round(Number(event.target.value) || 0), 0, animationDuration())),
-  )
-  $('#animationEasing').addEventListener('change', async (event) => {
-    const layer = obj(sel[0]),
-      current = timelineKey(layer)
-    if (!current || index.get(layer.id)?.locked) return
-    const keyframes = layer.keyframes.map((key) =>
-      key === current ? { ...key, easing: event.target.value } : key,
-    )
-    await edit([update(layer.id, { keyframes })], 'Сглаживание ключа')
+  $('#animationKeyTime').addEventListener('change', (event) => {
+    const keys = timelineSelection()
+    if (keys.length !== 1 || index.get(keys[0].id)?.locked) return
+    moveTimelineKeys(clamp(Number(event.target.value) || 0, 0, animationDuration()) - keys[0].time, keys)
+  })
+  $('#animationEasing').addEventListener('change', (event) => {
+    if (event.target.value === 'bezier') {
+      updateAnimationReadout()
+      return animationCurveDialog()
+    }
+    return changeTimelineEasing(event.target.value)
   })
   setTimelineZoom(timelineZoom)
 }
@@ -375,6 +479,7 @@ function animationPanel() {
   updateAnimationReadout()
 }
 function updateAnimationReadout() {
+  document.body.classList.toggle('animation-playing', animationPlaying)
   const panel = $('#animationTimeline')
   if (panel.hidden || !panel.firstElementChild) return
   const duration = timelineScale
@@ -391,31 +496,45 @@ function updateAnimationReadout() {
       ? '<span class="timeline-pause" aria-hidden="true"></span>'
       : ico('play', 16)
   }
-  const n = obj(sel[0]),
-    current = timelineKey(n)
+  const n = obj(sel[0])
+  const keys = animationPlaying ? [] : timelineSelection()
   const labelText = sel.length > 1 ? `Выбрано слоёв: ${sel.length}` : (n?.name ?? '')
   $('#animationSelected').textContent = labelText
   panel.querySelector('[data-c="anim:key"]').disabled =
     animationPlaying || !n || !chosen().some((layer) => !index.get(layer.id)?.locked)
-  const editable = n && !index.get(n.id)?.locked
   $('[data-c="anim:loop"]').setAttribute('aria-pressed', String(animationLoop))
   $('[data-c="anim:paste"]').disabled =
     !keyClipboard || animationPlaying || !chosen().some((layer) => !index.get(layer.id)?.locked)
-  $('#animationKeyEditor').hidden = !current || animationPlaying || sel.length !== 1
-  for (const control of $('#animationKeyEditor').querySelectorAll('input, select, [data-c="anim:delete"]'))
+  $('#animationKeyEditor').hidden = !keys.length
+  $('#animationKeyCount').hidden = keys.length < 2
+  $('#animationKeyCount').textContent = `Ключи · ${keys.length}`
+  const keyTime = $('#animationKeyTime')
+  keyTime.parentElement.hidden = keys.length !== 1
+  const editable = keys.some(({ id }) => !index.get(id)?.locked)
+  const values = keys.map(({ id, time }) => obj(id).keyframes.find((key) => key.time === time))
+  for (const control of $('#animationKeyEditor').querySelectorAll(
+    'input, select, [data-c="anim:delete"], [data-c="anim:curve"]',
+  ))
     control.disabled = !editable
-  if (current && !$('#animationKeyEditor').hidden) {
-    if (document.activeElement?.id !== 'animationKeyTime') $('#animationKeyTime').value = current.time
-    $('#animationEasing').value = current.easing || 'linear'
+  $('[data-c="anim:copy"]').disabled = keys.length !== 1
+  if (keys.length) {
+    if (document.activeElement !== keyTime) keyTime.value = values[0].time
+    const easing = values[0].easing || 'linear'
+    $('#animationEasing').value = values.every((key) => (key.easing || 'linear') === easing) ? easing : ''
   }
-  const marker =
-    current && panel.querySelector('.timeline-row.selected [data-anim-key="' + current.time + '"]')
-  const previous = panel.querySelector('.timeline-marker.current')
-  if (marker !== previous) {
-    previous?.classList.remove('current')
-    previous?.removeAttribute('aria-current')
-    marker?.classList.add('current')
-    marker?.setAttribute('aria-current', 'true')
+  const markers = new Set(
+    keys
+      .map(({ id, time }) => panel.querySelector(`[data-anim-layer="${id}"] [data-anim-key="${time}"]`))
+      .filter(Boolean),
+  )
+  for (const previous of panel.querySelectorAll('.timeline-marker.current')) {
+    if (markers.has(previous)) continue
+    previous.classList.remove('current')
+    previous.removeAttribute('aria-current')
+  }
+  for (const marker of markers) {
+    marker.classList.add('current')
+    marker.setAttribute('aria-current', 'true')
   }
 }
 
@@ -440,12 +559,17 @@ async function sampleCanvas() {
       pg === page.id &&
       generation === animationGeneration &&
       revision === state.rev &&
+      !drag?.keying &&
       (animationPlaying || time === animationTime)
     ) {
       world.innerHTML = sampled.scene
       loadImages(world)
       animationPoses = sampled.poses
-      if (!animationPlaying) properties()
+      animationSample = { file, page: pg, rev: revision, time }
+      if (!animationPlaying) {
+        properties()
+        overlay()
+      }
     }
   } catch (error) {
     animationPlaying = false
@@ -469,10 +593,11 @@ function revealAnimationTime() {
   if (x < left) viewport.scrollLeft += x - left
   if (x > right) viewport.scrollLeft += x - right
 }
-function seekAnimation(time, reveal = true) {
+function seekAnimation(time, reveal = true, preserveKeys = false) {
+  if (!preserveKeys) selectedTimelineKeys = null
   animationTime = clamp(Number(time) || 0, 0, animationDuration())
   animationPlaying = false
-  document.body.classList.toggle('animation-scrubbing', animationTime > 0)
+  overlay()
   updateAnimationReadout()
   if (reveal) revealAnimationTime()
   sampleCanvas()
@@ -480,12 +605,13 @@ function seekAnimation(time, reveal = true) {
 async function playAnimation() {
   if (animationPlaying) return seekAnimation(Math.round(animationTime))
   animationPlaying = true
+  selectedTimelineKeys = null
   const generation = ++animationGeneration,
     duration = animationDuration()
   if (animationTime >= duration) animationTime = 0
   const started = performance.now() - animationTime
   animationPanel()
-  document.body.classList.add('animation-scrubbing')
+
   while (animationPlaying && animationOpen && generation === animationGeneration) {
     const elapsed = performance.now() - started
     animationTime = animationLoop ? elapsed % duration : Math.min(duration, elapsed)
@@ -500,9 +626,10 @@ async function playAnimation() {
   if (animationOpen) {
     animationPanel()
     properties()
+    overlay()
   }
 }
-function animationKeyOps(nodes, values, easing) {
+function animationKeyOps(nodes, values, easing, curve) {
   return nodes.map((n) => {
     const keys = clone(n.keyframes || [])
     const input =
@@ -531,7 +658,11 @@ function animationKeyOps(nodes, values, easing) {
       keys.push(key)
     }
     Object.assign(key.values, input)
-    if (easing) key.easing = easing
+    if (easing) {
+      key.easing = easing
+      if (easing === 'bezier') key.curve = curve || defaultCurve
+      else delete key.curve
+    }
     keys.sort((a, b) => a.time - b.time)
     return update(n.id, { keyframes: keys })
   })
@@ -561,8 +692,10 @@ function resetAnimation() {
   animationPlaying = false
   animationTime = 0
   animationPoses = {}
+  animationSample = null
+  selectedTimelineKeys = null
   animationGeneration++
-  document.body.classList.remove('animation-scrubbing', 'timeline-open')
+  document.body.classList.remove('animation-playing', 'timeline-open')
   $('#animationTimeline').hidden = true
 }
 async function animationCommand(command) {
@@ -592,8 +725,9 @@ async function animationCommand(command) {
   if (command === 'zoomOut') return setTimelineZoom(timelineZoom - 1)
   if (command === 'fit') return setTimelineZoom(0)
   if (command === 'copy') {
-    const key = sel.length === 1 && timelineKey(obj(sel[0]))
-    if (!key || animationPlaying) return
+    const keys = timelineSelection()
+    if (keys.length !== 1 || animationPlaying) return
+    const key = obj(keys[0].id).keyframes.find((key) => key.time === keys[0].time)
     keyClipboard = clone(key)
     updateAnimationReadout()
     return toast('Ключ скопирован')
@@ -601,21 +735,31 @@ async function animationCommand(command) {
   if (command === 'paste') {
     if (!keyClipboard || animationPlaying) return
     const nodes = chosen().filter((layer) => !index.get(layer.id)?.locked)
-    return edit(animationKeyOps(nodes, keyClipboard.values, keyClipboard.easing || 'linear'), 'Вставить ключ')
+    return edit(
+      animationKeyOps(nodes, keyClipboard.values, keyClipboard.easing || 'linear', keyClipboard.curve),
+      'Вставить ключ',
+    )
   }
   if (command === 'key') {
     if (animationPlaying) return
     if (!sel.length) return toast('Выберите слой')
     return edit(animationKeyOps(chosen().filter((layer) => !index.get(layer.id)?.locked)), 'Ключ анимации')
   }
-  if (command === 'delete') {
-    const layer = obj(sel[0])
-    const key = timelineKey(layer)
-    if (!key || sel.length !== 1 || animationPlaying || index.get(layer.id)?.locked) return
-    return edit(
-      [update(layer.id, { keyframes: layer.keyframes.filter((item) => item !== key) })],
-      'Удалить ключ',
+  if (command === 'curve') return animationCurveDialog()
+  if (command === 'curveSave') {
+    const curve = [...document.querySelectorAll('[data-curve]')].map((input) =>
+      clamp(Number(input.value) || 0, 0, 1),
     )
+    closeModal()
+    return changeTimelineEasing('bezier', curve)
+  }
+  if (command === 'delete' && !animationPlaying) {
+    const ops = timelineKeyEdits(() => [])
+    if (await edit(ops, 'Удалить ключи')) {
+      selectedTimelineKeys = null
+      updateAnimationReadout()
+    }
+    return
   }
   if (command === 'export') return animationExportDialog()
   if (command === 'save') {
@@ -636,6 +780,62 @@ async function animationCommand(command) {
       dialog('Экспорт не завершён', `<p role="alert">${esc(error.message)}</p>`)
     }
   }
+}
+function animationCurveDialog() {
+  const keys = timelineSelection()
+  if (!keys.some(({ id }) => !index.get(id)?.locked)) return
+  const curve = obj(keys[0].id).keyframes.find((key) => key.time === keys[0].time)?.curve || defaultCurve
+  dialog(
+    'Кривая перехода',
+    `<div class="stack">
+      <svg id="timelineCurve" viewBox="0 0 240 180" role="img" aria-label="График сглаживания">
+        <path class="curve-grid" d="M24 24H216V156H24Z M72 24V156 M120 24V156 M168 24V156 M24 68H216 M24 112H216"/>
+        <path id="curveGuides" class="curve-guides"/><path id="curvePath" class="curve-path"/>
+        <circle data-curve-point="0" r="7"/><circle data-curve-point="1" r="7"/>
+      </svg>
+      <div class="curve-inputs">${['X₁', 'Y₁', 'X₂', 'Y₂']
+        .map(
+          (name, i) =>
+            `<label class="control"><span>${name}</span><input aria-label="${name}" data-curve="${i}" value="${curve[i]}" type="number" min="0" max="1" step="0.01"></label>`,
+        )
+        .join('')}</div>
+    </div><div class="actions">${btn('close', '', 'Отмена', '', 'Отмена')}${btn('anim:curveSave', 'check', 'Применить кривую', 'primary', 'Применить')}</div>`,
+  )
+  const svg = $('#timelineCurve'),
+    inputs = [...document.querySelectorAll('[data-curve]')]
+  const handles = [...svg.querySelectorAll('[data-curve-point]')]
+  function draw() {
+    const [x1, y1, x2, y2] = inputs.map((input) => clamp(Number(input.value) || 0, 0, 1))
+    const [a, b, c, d] = [24 + 192 * x1, 156 - 132 * y1, 24 + 192 * x2, 156 - 132 * y2]
+    $('#curvePath').setAttribute('d', `M24 156C${a} ${b} ${c} ${d} 216 24`)
+    $('#curveGuides').setAttribute('d', `M24 156L${a} ${b} M216 24L${c} ${d}`)
+    for (const [i, x, y] of [
+      [0, a, b],
+      [1, c, d],
+    ]) {
+      handles[i].setAttribute('cx', x)
+      handles[i].setAttribute('cy', y)
+    }
+  }
+  for (const input of inputs) input.addEventListener('input', draw)
+  let point = null
+  svg.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !event.target.matches('[data-curve-point]')) return
+    point = Number(event.target.dataset.curvePoint)
+    svg.setPointerCapture(event.pointerId)
+  })
+  svg.addEventListener('pointermove', (event) => {
+    if (point == null) return
+    const pixel = svg.createSVGPoint()
+    pixel.x = event.clientX
+    pixel.y = event.clientY
+    const position = pixel.matrixTransform(svg.getScreenCTM().inverse())
+    inputs[point * 2].value = clamp((position.x - 24) / 192, 0, 1).toFixed(2)
+    inputs[point * 2 + 1].value = clamp((156 - position.y) / 132, 0, 1).toFixed(2)
+    draw()
+  })
+  svg.addEventListener('lostpointercapture', () => (point = null))
+  draw()
 }
 function animationExportDialog() {
   const candidates = page.children.filter((n) => n.type === 'frame' || n.type === 'component')

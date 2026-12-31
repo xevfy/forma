@@ -4,7 +4,19 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value as V, json};
 use std::io::{Read, Write};
-pub struct Store(pub Connection);
+pub struct Store(pub Connection, pub Option<SceneRevision>);
+pub struct SceneRevision {
+    pub file: String,
+    pub page: String,
+    pub rev: i64,
+    pub scene: render::EditorScene,
+}
+pub struct Change {
+    pub file: String,
+    pub rev: i64,
+    pub created: Vec<String>,
+    pub editor: Option<(V, render::EditorScene)>,
+}
 // Keep media immutable across revisions. An undo record holds only the keys;
 // portable .forma files and MCP rendering still receive self-contained documents.
 fn pack(conn: &Connection, v: &V) -> Result<Vec<u8>> {
@@ -97,6 +109,42 @@ fn save(conn: &Connection, v: &V, head: i64, label: &str) -> Result<()> {
     conn.execute("INSERT INTO files(id,name,head) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=?2,head=?3,tick=tick+1,modified=unixepoch()",params![key,s(v,"name"),head])?;
     Ok(())
 }
+fn editor_state(conn: &Connection, key: &str, known: &[V], doc: Option<V>) -> Result<V> {
+    let (b, rev, page, sel, undo, redo) = conn
+        .query_row(
+            "SELECT CASE WHEN ?2 THEN NULL ELSE body END,tick,page,selection,
+         EXISTS(SELECT 1 FROM steps WHERE doc=f.id AND pos=f.head-1),
+         EXISTS(SELECT 1 FROM steps WHERE doc=f.id AND pos=f.head+1)
+         FROM files f JOIN steps s ON s.doc=f.id AND s.pos=f.head WHERE f.id=?1",
+            params![key, doc.is_some()],
+            |r| {
+                Ok((
+                    r.get::<_, Option<Vec<u8>>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            },
+        )
+        .context("Файл не найден")?;
+    let d = if let Some(mut doc) = doc {
+        if let Some(images) = doc.get_mut("images").and_then(V::as_object_mut) {
+            for id in known.iter().filter_map(V::as_str) {
+                if let Some(source) = images.get_mut(id) {
+                    *source = V::Null;
+                }
+            }
+        }
+        doc
+    } else {
+        unpack(conn, key, b.context("Нет сохранённой версии")?, known)?
+    };
+    let mut state = json!({"rev":rev,"page":id(selected(&d,&page)),"selection":serde_json::from_str::<V>(&sel)?,"undo":undo,"redo":redo});
+    state["doc"] = d;
+    Ok(state)
+}
 impl Store {
     pub fn open() -> Result<Self> {
         let dir = if let Some(dir) = std::env::var_os("FORMA_HOME") {
@@ -141,7 +189,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(Self(c))
+        Ok(Self(c, None))
     }
     pub fn key(&self, q: &V) -> Result<String> {
         if s(q, "file").is_empty() {
@@ -187,32 +235,9 @@ impl Store {
         self.editor_state(key, &[])
     }
     pub fn editor_state(&self, key: &str, known: &[V]) -> Result<V> {
-        let (b, rev, page, sel, undo, redo) = self
-            .0
-            .query_row(
-                "SELECT body,tick,page,selection,
-        EXISTS(SELECT 1 FROM steps WHERE doc=f.id AND pos=f.head-1),
-        EXISTS(SELECT 1 FROM steps WHERE doc=f.id AND pos=f.head+1)
-        FROM files f JOIN steps s ON s.doc=f.id AND s.pos=f.head WHERE f.id=?",
-                [key],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, bool>(4)?,
-                        r.get::<_, bool>(5)?,
-                    ))
-                },
-            )
-            .context("Файл не найден")?;
-        let d = unpack(&self.0, key, b, known)?;
-        let mut st = json!({"rev":rev,"page":id(selected(&d,&page)),"selection":serde_json::from_str::<V>(&sel)?,"undo":undo,"redo":redo});
-        st["doc"] = d;
-        Ok(st)
+        editor_state(&self.0, key, known, None)
     }
-    pub fn change(&mut self, q: &V, source: &str) -> Result<(String, Vec<String>)> {
+    pub fn change(&mut self, q: &V, source: &str, include_editor: bool) -> Result<Change> {
         let key = self.key(q)?;
         let tx = self
             .0
@@ -223,6 +248,14 @@ impl Store {
             "Конфликт версий. Прочитайте файл ещё раз. Текущая версия {rev}"
         );
         let mut created = Vec::new();
+        let mut rendered = None;
+        let editor_page = if include_editor {
+            tx.query_row("SELECT page FROM files WHERE id=?", [&key], |r| {
+                r.get::<_, String>(0)
+            })?
+        } else {
+            String::new()
+        };
         match s(q, "action") {
             "edit" => {
                 let page = id(selected(&d, s(q, "page"))).to_owned();
@@ -231,8 +264,13 @@ impl Store {
                     "Страница не найдена"
                 );
                 created = edit(&mut d, &page, &q["ops"])?;
+                let visible_page = id(selected(&d, &editor_page));
                 for p in kids(&d) {
-                    render::scene(&d, p, true)?;
+                    if include_editor && id(p) == visible_page {
+                        rendered = Some(render::editor_scene(&d, p)?);
+                    } else {
+                        render::scene(&d, p, true)?;
+                    }
                 }
                 let label = s(q, "label").chars().take(100).collect::<String>();
                 save(&tx, &d, head + 1, &format!("{source}{label}"))?
@@ -265,8 +303,26 @@ impl Store {
             }
             _ => bail!("Недопустимая команда"),
         }
+        let editor = if include_editor {
+            let scene = match rendered {
+                Some(scene) => scene,
+                None => render::editor_scene(&d, selected(&d, &editor_page))?,
+            };
+            let known = q["knownImages"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            Some((editor_state(&tx, &key, known, Some(d))?, scene))
+        } else {
+            None
+        };
         tx.commit()?;
-        Ok((key, created))
+        Ok(Change {
+            file: key,
+            rev: rev + 1,
+            created,
+            editor,
+        })
     }
     pub fn history(&self, key: &str) -> Result<V> {
         let mut stmt=self.0.prepare("SELECT pos,label,stamp,pos=head FROM steps JOIN files ON id=doc WHERE doc=? ORDER BY pos DESC")?;

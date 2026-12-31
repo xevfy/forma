@@ -192,7 +192,12 @@ async function test() {
   assert.equal(await w.run('doc.name'), 'Copy · Восстановлено')
   assert.notEqual(await w.run('doc.id'), originalID)
   assert.equal(await w.run('workspace.tabs.length'), 5)
+  await w.run("addNode({id:'untouched',name:'Unchanged',type:'rect',x:200,y:15,w:40,h:30})")
   await w.run("addNode({id:'moving',name:'Moving rectangle',type:'rect',x:10,y:15,w:40,h:30,fill:'#345CF4'})")
+  const untouched = $('[data-node="untouched"]')
+  await w.run("changeProp('x',20)")
+  assert.equal($('[data-node="untouched"]'), untouched)
+  await w.run("changeProp('x',10)")
   await call('anim:toggle')
   assert.ok($('#animationTimeline'))
   await call('anim:key')
@@ -201,6 +206,16 @@ async function test() {
   await w.run("changeProp('x',110)")
   assert.equal(await w.run('obj("moving").x'), 10)
   assert.equal(await w.run('obj("moving").keyframes[1].values.x'), 110)
+  await until(() => w.run('currentAnimationPose()'))
+  const canvas = $('#stage')
+  canvas.setPointerCapture = () => {}
+  await w.run('z=1')
+  $('[data-node="moving"]').dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true, clientX: 100 }))
+  canvas.dispatchEvent(new w.MouseEvent('pointermove', { bubbles: true, clientX: 120 }))
+  canvas.dispatchEvent(new w.MouseEvent('pointerup', { bubbles: true, clientX: 120 }))
+  await until(() => w.run('obj("moving").keyframes[1].values.x === 130'))
+  assert.equal(await w.run('obj("moving").x'), 10)
+  await call('undo')
   await w.run('seekAnimation(250)')
   await until(() => w.run('Math.abs(animationPoses.moving.x-60)<0.001'))
   const scale = $('#animationScrub')
@@ -245,6 +260,16 @@ async function test() {
   assert.equal(await w.run('obj("moving").keyframes.at(-1).time'), 800)
   await call('redo')
   assert.equal(await w.run('obj("moving").keyframes.at(-1).time'), 500)
+  $('[data-anim-key="0"]').click()
+  $('[data-anim-key="500"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true, shiftKey: true }))
+  assert.equal(d.querySelectorAll('.timeline-marker.current').length, 2)
+  await call('anim:curve')
+  $('[data-curve="0"]').value = '0.2'
+  await call('anim:curveSave')
+  assert.equal(await w.run('obj("moving").keyframes[1].curve[0]'), 0.2)
+  await call('anim:delete')
+  assert.equal(await w.run('obj("moving").keyframes.length'), 0)
+  await call('undo')
   await call('anim:loop')
   assert.equal($('[data-c="anim:loop"]').getAttribute('aria-pressed'), 'true')
   await call('anim:export')
@@ -272,7 +297,38 @@ async function test() {
   assert.equal(JSON.parse(chooseMcp('opencode1')).mcp.forma.command[1], '--mcp')
   assert.equal(JSON.parse(chooseMcp('vscode')).servers.forma.type, 'stdio')
   assert.equal(JSON.parse(chooseMcp('cursor')).mcpServers.forma.args[0], '--mcp')
+  const scope = $('#mcpScope')
+  scope.value = await w.run('doc.id')
+  scope.dispatchEvent(new w.Event('change'))
+  assert.deepEqual(JSON.parse($('#mcpConfig').textContent).mcpServers.forma.args, [
+    '--mcp',
+    '--file',
+    scope.value,
+  ])
+  $('#mcpCheck').click()
+  await until(() => $('#mcpStatus').textContent.includes('Проектов: 1.'))
   await call('close')
+  const targetProject = await w.run('doc.id')
+  await w.run("openFile('new',{name:'Component kit'})")
+  await w.run(
+    "addNode({id:'library-button',name:'Library button',type:'component',w:120,h:40,fill:'#345CF4',children:[]})",
+  )
+  const sourceProject = await w.run('doc.id')
+  await call('switchTab:' + targetProject)
+  await call('componentLibraries')
+  const libraryFile = $('#componentLibraryFile')
+  libraryFile.value = sourceProject
+  libraryFile.dispatchEvent(new w.Event('change'))
+  await until(() => $('#componentLibraryMaster').value === 'library-button')
+  $('#componentLibraryInsert').click()
+  await until(() => w.run('one()?.type === "instance"'))
+  assert.ok(
+    await w.run(
+      "doc.children.some((pg) => pg.componentLibrary && pg.children[0].libraryOrigin.id === 'library-button')",
+    ),
+  )
+  await call('undo')
+  assert.equal(await w.run('doc.children.some((pg) => pg.componentLibrary)'), false)
   await w.run('persistSpace(true)')
   const savedPost = w.ipc.postMessage
   let closed = false

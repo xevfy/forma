@@ -2,7 +2,7 @@
 
 A local vector design editor with a Rust core and a built-in MCP server. Designers and AI agents work on the same editable documents.
 
-**0.1.0-alpha.2 · MIT · macOS, Windows, Linux**
+**0.1.0-alpha.3 · MIT · macOS, Windows, Linux**
 
 [Русская документация](README.ru.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md) · [Validation](docs/VALIDATION.md)
 
@@ -13,7 +13,8 @@ Forma is an early public alpha. The desktop interface currently uses Russian lab
 - Organize local projects in folders, mark favourites, and work across tabs.
 - Draw frames, text, paths, shapes, images, and masks.
 - Use row, column, wrapping, and basic grid layouts.
-- Create components and edit local instance overrides.
+- Create component variants, edit local instance overrides, and share text styles within a file.
+- Insert a component from another project, with its variants and dependencies.
 - Preview simple click-through prototypes.
 - Import editable SVG and embedded PNG, JPEG, GIF, or WebP images.
 - Save portable `.forma` documents and export SVG, PNG, CSS, or HTML.
@@ -99,13 +100,17 @@ For other MCP clients, configure a stdio server.
 
 Ask the agent to call `design_guide` and `read_design` before editing. `apply_design` checks the supplied revision and commits the batch as one operation. Read the updated revision after a conflict. The editor notices external changes while idle.
 
-The client receives read and write access to the local Forma projects in its data directory. To give it a separate workspace, set `FORMA_HOME` in the MCP server environment.
+Select one project in **MCP** to limit that connection's tools to the chosen file. The generated command uses `--mcp --file ID`. **Проверить сервер** launches Forma over stdio and checks the handshake, tools and project list. A client with workspace scope can read and write every local project. Set `FORMA_HOME` in the MCP server environment to use a separate workspace.
+
+### Responsive HTML export
+
+Export an auto-layout frame with `fillW` enabled to produce a frame that adjusts to the viewport. Wrapped rows, flexible children, minimum widths and height-to-content are preserved in the HTML. An MCP client can set `exportTag` and `exportLabel` for semantic markup. Use `exportFilter: {target, value}` on buttons and `exportCategory` on the target's direct children for category filtering. The reserved filter value `all` resets the list.
 
 ## Animation
 
 Open the clock button to show the timeline. Drag the top edge to adjust its height. Use **−** and **+** to zoom time, or click the percentage to fit the duration. Select a layer and use **Key** to capture its values. Set the time and adjust properties in the inspector to animate position, size, rotation, opacity, fill opacity, colour, corner radius, stroke width, font size and blur.
 
-Click a diamond to edit its easing or exact time. Drag it to retime it. Hold Shift to snap to 100 ms. Use Delete or Backspace to remove the focused key, or click the trash button. Copy and paste keys within the timeline with Ctrl+C and Ctrl+V (⌘ on Mac). The loop button repeats playback.
+Click a diamond to edit its easing or exact time. Shift-click selects additional keys. Drag the selection to retime it, with Shift snapping to 100 ms. Use Delete, Backspace or the trash button to remove selected keys. Copy and paste an individual key with Ctrl+C and Ctrl+V (⌘ on Mac). The curve editor sets custom Bézier easing. On the paused timeline, move, resize or rotate a layer on the canvas to record its pose. The loop button repeats playback.
 
 The Prototype tab supports Instant, Fade, Slide and Smart Animate transitions, with duration and easing controls. Smart Animate matches sibling layers with the same name and type. Unmatched layers fade. Geometry morphing between different vector paths is outside this version.
 
@@ -147,11 +152,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and the code map. CI runs Rust 
 
 ## Current limits
 
-The scene is rebuilt on each committed edit. Large SVG trees and image-heavy projects can consume substantial CPU and memory. The bridge benchmark under `scripts/benchmark.py` measures core operations independently of browser rendering.
+The model validates each committed edit and renders the page. The editor replaces changed SVG branches and retains the others when the layer order stays the same. Large SVG trees and image-heavy projects can consume substantial CPU and memory. The bridge benchmark under `scripts/benchmark.py` measures core operations independently of browser rendering.
 
 Documents support up to 50,000 nodes, 64 MB of layer JSON, and a separate embedded image resource table. Operation batches support up to 5,000 operations. PNG output supports 40 million pixels and a maximum side of 16,384 pixels.
 
-Cloud collaboration, shared libraries across files, a plugin ecosystem, complete component variants, advanced prototyping are future work. HTML and CSS exports approximate supported layout properties. The file format may evolve during the alpha.
+Cloud collaboration, automatic sync of shared libraries, a plugin ecosystem, multidimensional variant properties and advanced prototyping are future work. HTML and CSS exports approximate supported layout properties. The file format may evolve during the alpha.
 
 ## License
 

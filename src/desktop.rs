@@ -391,6 +391,18 @@ pub fn start(mut db: Store) -> Result<()> {
                     });
                     return
                 }
+                if q["action"] == "mcp_check" {
+                    let sender = replies.clone();
+                    std::thread::spawn(move || {
+                        let seq = q["seq"].as_u64().unwrap_or_default();
+                        let reply = match crate::mcp::check(q["file"].as_str()) {
+                            Ok(data) => json!({"data":data}),
+                            Err(error) => json!({"error":format!("{error:#}")}),
+                        };
+                        let _ = sender.send_event(EventMsg::Reply(seq, reply.to_string()));
+                    });
+                    return;
+                }
                 if q["action"] == "drag" {
                     let _ = win.drag_window();
                     return;

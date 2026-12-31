@@ -193,7 +193,18 @@ fn prepare(
     }
     if depth > 1 {
         for k in [
-            "name", "fill", "font", "stroke", "text", "master", "d", "to",
+            "name",
+            "fill",
+            "font",
+            "stroke",
+            "text",
+            "master",
+            "d",
+            "to",
+            "variantSet",
+            "variantFamily",
+            "variantName",
+            "textStyle",
         ] {
             ensure!(
                 v[k].is_null() || v[k].is_string(),
@@ -400,6 +411,15 @@ pub fn resize(n: &mut V, props: &V) {
 pub fn merge(n: &mut V, props: &V) -> Result<()> {
     resize(n, props);
     if ty(n) == "text"
+        && n.get("textStyle").is_some()
+        && props.get("textStyle").is_none()
+        && crate::text_styles::FIELDS
+            .iter()
+            .any(|field| props.get(*field).is_some_and(|value| value != &n[*field]))
+    {
+        n.as_object_mut().unwrap().remove("textStyle");
+    }
+    if ty(n) == "text"
         && [
             "text",
             "font",
@@ -502,7 +522,7 @@ pub fn edit(d: &mut V, page: &str, ops: &V) -> Result<Vec<String>> {
         matches!(
             s(o, "op"),
             "add" | "duplicate" | "move" | "paste" | "remove" | "group" | "ungroup" | "boolean"
-        )
+        ) || (o["op"] == "update" && o["props"]["master"].is_string())
     });
     let before = structure.then(|| crate::components::snapshot(d));
     for o in changes {
@@ -518,6 +538,12 @@ pub fn edit(d: &mut V, page: &str, ops: &V) -> Result<Vec<String>> {
                 crate::components::update(d, key, &o["props"])?;
             }
             "reset_instance" => crate::components::reset(d, key)?,
+            "text_style" => crate::text_styles::edit(d, o)?,
+            "variants" => crate::components::variants(
+                d,
+                o["ids"].as_array().context("Нужны компоненты")?,
+                s(o, "name"),
+            )?,
             "add" | "paste" | "page" => {
                 let mut n = if o["op"] == "page" {
                     json!({"type":"page","id":key,"name":s(o,"name"),"children":[]})
